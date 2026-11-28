@@ -36,26 +36,46 @@ typedef struct frame_region_t {
     am_frame_desc_t *desc;
 } frame_region_t;
 
-static int32_t varid_set_add(am_allocator_t *alloc, am_varid_t **set, size_t *len, size_t *cap, am_varid_t v) {
-    for (size_t i = 0; i < *len; i++) {
-        if ((*set)[i] == v) return 0; // 已存在
-    }
+// 追加一个 varid（允许重复）；后续统一 sort + unique。
+static int32_t frame_varid_push(am_allocator_t *alloc, am_varid_t **arr, size_t *len, size_t *cap, am_varid_t v) {
     if (*len >= *cap) {
         size_t new_cap = *cap ? *cap * 2 : 16;
-        am_varid_t *p = (am_varid_t *)am_realloc(alloc, *set, new_cap * sizeof(am_varid_t));
+        am_varid_t *p = (am_varid_t *)am_realloc(alloc, *arr, new_cap * sizeof(am_varid_t));
         if (!p) return -1;
-        *set = p;
+        *arr = p;
         *cap = new_cap;
     }
-    (*set)[(*len)++] = v;
+    (*arr)[(*len)++] = v;
     return 0;
 }
 
-static int32_t varid_set_contains(am_varid_t *set, size_t len, am_varid_t v) {
-    for (size_t i = 0; i < len; i++) {
-        if (set[i] == v) return 0;
+static int frame_varid_cmp(const void *a, const void *b) {
+    am_varid_t x = *(const am_varid_t *)a;
+    am_varid_t y = *(const am_varid_t *)b;
+    return (x > y) - (x < y);
+}
+
+// 原地排序去重：用于 BOUND/REF/FV 集合。
+static void frame_varid_sort_unique(am_varid_t *arr, size_t *len) {
+    if (!arr || *len <= 1) return;
+    qsort(arr, *len, sizeof(am_varid_t), frame_varid_cmp);
+    size_t w = 1;
+    for (size_t i = 1; i < *len; i++) {
+        if (arr[i] != arr[w - 1]) arr[w++] = arr[i];
     }
-    return -1;
+    *len = w;
+}
+
+// 在已排序数组中二分查找；未找到返回 SIZE_MAX。
+static size_t frame_varid_find_sorted(const am_varid_t *arr, size_t len, am_varid_t v) {
+    size_t lo = 0, hi = len;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (arr[mid] < v) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < len && arr[lo] == v) return lo;
+    return SIZE_MAX;
 }
 
 
@@ -76,18 +96,22 @@ static int32_t frame_collect_mutated(am_allocator_t *alloc, am_compiler_ctx_t *c
         if (op != AM_VM_OP_set && op != AM_VM_OP_capturecc) continue;
         am_value_t operand = ctx->ilcode[i].operand;
         if (!am_value_is_varid(operand)) continue;
-        if (varid_set_add(alloc, set, len, cap, am_value_to_varid(operand)) != 0) return -1;
+        if (frame_varid_push(alloc, set, len, cap, am_value_to_varid(operand)) != 0) return -1;
     }
+    frame_varid_sort_unique(*set, len);
     return 0;
 }
 
-// 在描述符中查找 varid 对应的槽位。找到返回槽号，否则返回 SIZE_MAX。
-static size_t frame_find_slot(am_frame_desc_t *d, am_varid_t varid, int32_t type) {
-    if (!d) return SIZE_MAX;
-    uint32_t nslots = d->nbound + d->nfree;
-    for (uint32_t s = 0; s < nslots; s++) {
-        if (d->slots[s].varid != varid) continue;
-        if ((d->slots[s].type & (uint32_t)type) != 0) return (size_t)s;
+// 在区间的 BOUND/FREE 集合中查找 varid 对应的槽号。
+// 槽位布局：slots[0..nbound) 为 BOUND，slots[nbound..nbound+nfv) 为 FREE。
+static size_t frame_region_find_slot(frame_region_t *r, am_varid_t varid, uint32_t type) {
+    if (!r) return SIZE_MAX;
+    if (type == AM_BINDING_BOUND) {
+        return frame_varid_find_sorted(r->bound, r->nbound, varid);
+    }
+    if (type == AM_BINDING_FREE) {
+        size_t idx = frame_varid_find_sorted(r->fv, r->nfv, varid);
+        return (idx == SIZE_MAX) ? SIZE_MAX : r->nbound + idx;
     }
     return SIZE_MAX;
 }
@@ -107,9 +131,12 @@ static void am_frame_rewrite_operands(am_compiler_ctx_t *ctx, am_frame_table_t *
 
     for (am_iaddr_t i = 0; i < ctx->icount; i++) {
         if (owner[i] == SIZE_MAX) continue;
-        size_t entry = regions[owner[i]].entry;
-        if (entry >= table->length) continue;
-        am_frame_desc_t *d = table->frames[entry];
+        frame_region_t *r = &regions[owner[i]];
+
+        // 描述符已在第 6 步移交给 table，regions[].desc 已置 NULL；
+        // 这里用 entry 从表里取描述符，槽位查找仍使用 regions 中保留的 bound/fv 数组。
+        if (r->entry >= table->length) continue;
+        am_frame_desc_t *d = table->frames[r->entry];
         if (!d || (d->flags & AM_FRAME_FLAG_OPAQUE)) continue;
 
         uint32_t op = ctx->ilcode[i].opcode;
@@ -119,7 +146,7 @@ static void am_frame_rewrite_operands(am_compiler_ctx_t *ctx, am_frame_table_t *
 
         switch (op) {
             case AM_VM_OP_store: {
-                size_t slot = frame_find_slot(d, varid, AM_BINDING_BOUND);
+                size_t slot = frame_region_find_slot(r, varid, AM_BINDING_BOUND);
                 if (slot == SIZE_MAX) break;
                 ctx->ilcode[i].opcode = AM_VM_OP_store_slot;
                 ctx->ilcode[i].operand = am_make_value_of_uint((am_uint_t)(slot << 2));
@@ -127,7 +154,7 @@ static void am_frame_rewrite_operands(am_compiler_ctx_t *ctx, am_frame_table_t *
                 break;
             }
             case AM_VM_OP_set: {
-                size_t slot = frame_find_slot(d, varid, AM_BINDING_BOUND);
+                size_t slot = frame_region_find_slot(r, varid, AM_BINDING_BOUND);
                 if (slot == SIZE_MAX) break;
                 ctx->ilcode[i].opcode = AM_VM_OP_set_slot;
                 ctx->ilcode[i].operand = am_make_value_of_uint((am_uint_t)(slot << 2));
@@ -139,12 +166,12 @@ static void am_frame_rewrite_operands(am_compiler_ctx_t *ctx, am_frame_table_t *
             case AM_VM_OP_tailcall: {
                 if (op != AM_VM_OP_load && am_ast_check_native_ref(ctx->ast, varid) == 0) break;
 
-                size_t slot = frame_find_slot(d, varid, AM_BINDING_BOUND);
+                size_t slot = frame_region_find_slot(r, varid, AM_BINDING_BOUND);
                 uint32_t flags = 0;
                 if (slot == SIZE_MAX) {
-                    slot = frame_find_slot(d, varid, AM_BINDING_FREE);
+                    slot = frame_region_find_slot(r, varid, AM_BINDING_FREE);
                     if (slot == SIZE_MAX) { n_gap++; break; }   // 分析缺口：保留 varid 走通用路径
-                    if (varid_set_contains(mutated, nmut, varid) == 0) break; // 可变：保留通用路径
+                    if (frame_varid_find_sorted(mutated, nmut, varid) != SIZE_MAX) break; // 可变：保留通用路径
                     flags = 1; // 自由变量快照
                 }
                 am_uint_t enc = (am_uint_t)((slot << 2) | flags);
@@ -187,8 +214,39 @@ static void am_frame_rewrite_operands(am_compiler_ctx_t *ctx, am_frame_table_t *
 static int32_t frame_link_parents(am_ast_t *ast, frame_region_t *regions, size_t count) {
     if (!ast) return 0;
 
+    am_allocator_t *alloc = ast->alloc;
+    am_map_t *by_handle = am_map_create(alloc, count * 2 + 8);
+
+    // map 分配失败时退回线性查找，保证正确性；只是慢。
+    if (!by_handle) {
+        for (size_t i = 0; i < count; i++) {
+            if (regions[i].handle == AM_HANDLE_NULL) continue;
+            am_value_t node_val = am_ast_get_node(ast, regions[i].handle);
+            if (!am_value_is_ptr(node_val)) continue;
+            am_object_t *obj = am_value_to_ptr(node_val);
+            if (obj->type != AM_OBJECT_TYPE_LIST) continue;
+            am_handle_t parent_lambda = am_ast_find_nearest_lambda_handle(ast, ((am_list_t *)obj)->parent);
+            if (parent_lambda == AM_HANDLE_NULL || parent_lambda == regions[i].handle) continue;
+            for (size_t j = 0; j < count; j++) {
+                if (regions[j].handle == parent_lambda) { regions[i].parent = j; break; }
+            }
+        }
+        return 0;
+    }
+
     for (size_t i = 0; i < count; i++) {
         if (regions[i].handle == AM_HANDLE_NULL) continue; // 临时 λ：父区间在编译期已记录
+        am_map_t *m = am_map_set(alloc, by_handle, am_make_value_of_handle(regions[i].handle),
+                                  am_make_value_of_uint((am_uint_t)i));
+        if (!m) {
+            am_map_destroy(alloc, by_handle);
+            return -1;
+        }
+        by_handle = m;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        if (regions[i].handle == AM_HANDLE_NULL) continue;
 
         am_value_t node_val = am_ast_get_node(ast, regions[i].handle);
         if (!am_value_is_ptr(node_val)) continue;
@@ -198,14 +256,11 @@ static int32_t frame_link_parents(am_ast_t *ast, frame_region_t *regions, size_t
         am_handle_t parent_lambda = am_ast_find_nearest_lambda_handle(ast, ((am_list_t *)obj)->parent);
         if (parent_lambda == AM_HANDLE_NULL || parent_lambda == regions[i].handle) continue;
 
-        // 由把柄找到对应区间
-        for (size_t j = 0; j < count; j++) {
-            if (regions[j].handle == parent_lambda) {
-                regions[i].parent = j;
-                break;
-            }
-        }
+        am_value_t pv = am_map_get(alloc, by_handle, am_make_value_of_handle(parent_lambda));
+        if (am_value_is_uint(pv)) regions[i].parent = (size_t)am_value_to_uint(pv);
     }
+
+    am_map_destroy(alloc, by_handle);
     return 0;
 }
 
@@ -220,34 +275,86 @@ static size_t frame_region_depth(frame_region_t *regions, size_t count, size_t i
     return d;
 }
 
-// 在给定区间内按 ilcode 收集 BOUND / REF 集合
-static int32_t frame_collect_sets(am_allocator_t *alloc, am_compiler_ctx_t *ctx,
-                                  frame_region_t *rgn, size_t *owner, size_t owner_of_tag) {
+typedef struct {
+    size_t idx;
+    size_t depth; // 排序键：按深度排序时是区间深度；按 entry 排序时是 entry
+} frame_order_t;
+
+static int frame_order_cmp_desc(const void *a, const void *b) {
+    const frame_order_t *x = (const frame_order_t *)a;
+    const frame_order_t *y = (const frame_order_t *)b;
+    if (x->depth != y->depth) return (x->depth < y->depth) ? 1 : -1;
+    return (x->idx > y->idx) - (x->idx < y->idx);
+}
+
+static int frame_order_cmp_asc(const void *a, const void *b) {
+    const frame_order_t *x = (const frame_order_t *)a;
+    const frame_order_t *y = (const frame_order_t *)b;
+    if (x->depth != y->depth) return (x->depth > y->depth) ? 1 : -1;
+    return (x->idx > y->idx) - (x->idx < y->idx);
+}
+
+// 按区间深度排序。desc=1 为子先父后（FV 传递），desc=0 为父先子后（槽位分配）。
+static frame_order_t *frame_order_build_depth(am_allocator_t *alloc, frame_region_t *regions,
+                                              size_t count, int desc) {
+    frame_order_t *o = (frame_order_t *)am_malloc(alloc, (count ? count : 1) * sizeof(frame_order_t));
+    if (!o) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        o[i].idx = i;
+        o[i].depth = frame_region_depth(regions, count, i);
+    }
+    qsort(o, count, sizeof(frame_order_t), desc ? frame_order_cmp_desc : frame_order_cmp_asc);
+    return o;
+}
+
+// 按 entry 降序排序，用于 owner 填充时内层区间优先。
+static frame_order_t *frame_order_build_entry(am_allocator_t *alloc, frame_region_t *regions,
+                                              size_t count) {
+    frame_order_t *o = (frame_order_t *)am_malloc(alloc, (count ? count : 1) * sizeof(frame_order_t));
+    if (!o) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        o[i].idx = i;
+        o[i].depth = (size_t)regions[i].entry;
+    }
+    qsort(o, count, sizeof(frame_order_t), frame_order_cmp_desc);
+    return o;
+}
+
+// 单遍遍历 ilcode，按 owner 把 BOUND/REF 追加到对应区间，最后统一 sort + unique。
+// 复杂度 O(I + Σ k log k)，不再对每个区间扫描整个 ilcode。
+static int32_t frame_collect_all_sets(am_allocator_t *alloc, am_compiler_ctx_t *ctx,
+                                      frame_region_t *regions, size_t count, size_t *owner) {
     for (am_iaddr_t i = 0; i < ctx->icount; i++) {
-        if (owner[i] != owner_of_tag) continue;
+        size_t r = owner[i];
+        if (r == SIZE_MAX || r >= count) continue;
+
         uint32_t op = ctx->ilcode[i].opcode;
         am_value_t operand = ctx->ilcode[i].operand;
+        if (!am_value_is_varid(operand)) continue;
+        am_varid_t v = am_value_to_varid(operand);
 
         switch (op) {
             case AM_VM_OP_store:
             case AM_VM_OP_capturecc:
-                if (am_value_is_varid(operand) &&
-                    varid_set_add(alloc, &rgn->bound, &rgn->nbound, &rgn->cbound,
-                                  am_value_to_varid(operand)) != 0) return -1;
+                if (frame_varid_push(alloc, &regions[r].bound, &regions[r].nbound,
+                                     &regions[r].cbound, v) != 0) return -1;
                 break;
             case AM_VM_OP_load:
             case AM_VM_OP_call:
             case AM_VM_OP_tailcall:
             case AM_VM_OP_set:
-                if (am_value_is_varid(operand) &&
-                    varid_set_add(alloc, &rgn->ref, &rgn->nref, &rgn->cref,
-                                  am_value_to_varid(operand)) != 0) return -1;
+                if (frame_varid_push(alloc, &regions[r].ref, &regions[r].nref,
+                                     &regions[r].cref, v) != 0) return -1;
                 break;
             default:
                 break;
         }
     }
-    (void)owner;
+
+    for (size_t r = 0; r < count; r++) {
+        frame_varid_sort_unique(regions[r].bound, &regions[r].nbound);
+        frame_varid_sort_unique(regions[r].ref, &regions[r].nref);
+    }
     return 0;
 }
 
@@ -268,8 +375,6 @@ am_frame_table_t *am_frame_analysis(am_compiler_ctx_t *ctx) {
     for (am_iaddr_t i = 0; i < ctx->icount; i++) owner[i] = SIZE_MAX;
 
     am_frame_table_t *table = NULL;
-    size_t *order = NULL;
-    size_t *slot_of = NULL;
 
     for (size_t i = 0; i < count; i++) {
         regions[i].entry = ctx->lambda_regions[i].entry;
@@ -284,27 +389,19 @@ am_frame_table_t *am_frame_analysis(am_compiler_ctx_t *ctx) {
     if (frame_link_parents(ctx->ast, regions, count) != 0) goto done;
 
     // 2. owner：区间可能嵌套（临时 λ 内嵌于所属 λ），按 entry 降序填充使内层优先
-    order = (size_t *)am_malloc(alloc, count * sizeof(size_t));
-    if (!order) goto done;
-    for (size_t i = 0; i < count; i++) order[i] = i;
-    // 插入排序（按 entry 降序；λ 数量小）
-    for (size_t i = 1; i < count; i++) {
-        size_t key = order[i];
-        size_t j = i;
-        while (j > 0 && regions[order[j - 1]].entry < regions[key].entry) {
-            order[j] = order[j - 1];
-            j--;
+    {
+        frame_order_t *by_entry = frame_order_build_entry(alloc, regions, count);
+        if (!by_entry) goto done;
+        for (size_t k = 0; k < count; k++) {
+            size_t r = by_entry[k].idx;
+            am_iaddr_t begin = regions[r].entry;
+            am_iaddr_t end = regions[r].end;
+            if (end > ctx->icount) end = ctx->icount;
+            for (am_iaddr_t i = begin; i < end; i++) {
+                if (owner[i] == SIZE_MAX) owner[i] = r;
+            }
         }
-        order[j] = key;
-    }
-    for (size_t k = 0; k < count; k++) {
-        size_t r = order[k];
-        am_iaddr_t begin = regions[r].entry;
-        am_iaddr_t end = regions[r].end;
-        if (end > ctx->icount) end = ctx->icount;
-        for (am_iaddr_t i = begin; i < end; i++) {
-            if (owner[i] == SIZE_MAX) owner[i] = r;
-        }
+        am_free(alloc, by_entry);
     }
 
     // 调试：打印区间划分与指令归属
@@ -329,47 +426,37 @@ am_frame_table_t *am_frame_analysis(am_compiler_ctx_t *ctx) {
         }
     }
 
-    // 3. 逐区间收集 BOUND / REF
-    for (size_t r = 0; r < count; r++) {
-        if (frame_collect_sets(alloc, ctx, &regions[r], owner, r) != 0) goto done;
-    }
+    // 3. 单遍收集 BOUND / REF
+    if (frame_collect_all_sets(alloc, ctx, regions, count, owner) != 0) goto done;
 
     // 4. FV 传递闭包：按深度降序（子先父后）计算
     //    FV(λ) = (REF(λ) \ BOUND(λ)) ∪ (⋃ 子 λ FV \ BOUND(λ))
     {
-        size_t *by_depth = (size_t *)am_malloc(alloc, count * sizeof(size_t));
+        frame_order_t *by_depth = frame_order_build_depth(alloc, regions, count, 1);
         if (!by_depth) goto done;
-        for (size_t i = 0; i < count; i++) by_depth[i] = i;
-        // 稳定排序：深度降序
-        for (size_t i = 1; i < count; i++) {
-            size_t key = by_depth[i];
-            size_t dk = frame_region_depth(regions, count, key);
-            size_t j = i;
-            while (j > 0 && frame_region_depth(regions, count, by_depth[j - 1]) < dk) {
-                by_depth[j] = by_depth[j - 1];
-                j--;
-            }
-            by_depth[j] = key;
-        }
 
         for (size_t k = 0; k < count; k++) {
-            size_t r = by_depth[k];
+            size_t r = by_depth[k].idx;
             // 4.1 先放入 REF \ BOUND
             for (size_t i = 0; i < regions[r].nref; i++) {
                 am_varid_t v = regions[r].ref[i];
-                if (varid_set_contains(regions[r].bound, regions[r].nbound, v) == 0) continue;
-                if (varid_set_add(alloc, &regions[r].fv, &regions[r].nfv, &regions[r].cfv, v) != 0) {
+                if (frame_varid_find_sorted(regions[r].bound, regions[r].nbound, v) != SIZE_MAX) continue;
+                if (frame_varid_push(alloc, &regions[r].fv, &regions[r].nfv, &regions[r].cfv, v) != 0) {
                     am_free(alloc, by_depth);
                     goto done;
                 }
             }
-            // 4.2 再把子 λ 的 FV 上提（已被本 λ 绑定的除外）
-            for (size_t c = 0; c < count; c++) {
-                if (regions[c].parent != r) continue;
-                for (size_t i = 0; i < regions[c].nfv; i++) {
-                    am_varid_t v = regions[c].fv[i];
-                    if (varid_set_contains(regions[r].bound, regions[r].nbound, v) == 0) continue;
-                    if (varid_set_add(alloc, &regions[r].fv, &regions[r].nfv, &regions[r].cfv, v) != 0) {
+
+            frame_varid_sort_unique(regions[r].fv, &regions[r].nfv);
+
+            // 4.2 子先父后：本 λ 的 FV 立即上提到父 λ（已被父绑定的除外）。
+            //     父 λ 尚未处理，其 fv 数组允许暂时重复，待父 λ 处理时统一 sort+unique。
+            size_t p = regions[r].parent;
+            if (p != SIZE_MAX && p < count) {
+                for (size_t i = 0; i < regions[r].nfv; i++) {
+                    am_varid_t v = regions[r].fv[i];
+                    if (frame_varid_find_sorted(regions[p].bound, regions[p].nbound, v) != SIZE_MAX) continue;
+                    if (frame_varid_push(alloc, &regions[p].fv, &regions[p].nfv, &regions[p].cfv, v) != 0) {
                         am_free(alloc, by_depth);
                         goto done;
                     }
@@ -381,23 +468,16 @@ am_frame_table_t *am_frame_analysis(am_compiler_ctx_t *ctx) {
 
     // 5. 分配槽位并解析 src（按深度升序：父先子后，保证父帧槽位已就绪）
     {
-        size_t *by_depth = (size_t *)am_malloc(alloc, count * sizeof(size_t));
+        frame_order_t *by_depth = frame_order_build_depth(alloc, regions, count, 0);
         if (!by_depth) goto done;
-        for (size_t i = 0; i < count; i++) by_depth[i] = i;
-        for (size_t i = 1; i < count; i++) {
-            size_t key = by_depth[i];
-            size_t dk = frame_region_depth(regions, count, key);
-            size_t j = i;
-            while (j > 0 && frame_region_depth(regions, count, by_depth[j - 1]) > dk) {
-                by_depth[j] = by_depth[j - 1];
-                j--;
-            }
-            by_depth[j] = key;
-        }
 
         for (size_t k = 0; k < count; k++) {
-            size_t r = by_depth[k];
+            size_t r = by_depth[k].idx;
             size_t nslots = regions[r].nbound + regions[r].nfv;
+            if (nslots > (SIZE_MAX - sizeof(am_frame_desc_t)) / sizeof(am_frame_slot_t)) {
+                am_free(alloc, by_depth);
+                goto done;
+            }
             size_t total = sizeof(am_frame_desc_t) + nslots * sizeof(am_frame_slot_t);
             am_frame_desc_t *d = (am_frame_desc_t *)am_malloc(alloc, total);
             if (!d) {
@@ -426,14 +506,15 @@ am_frame_table_t *am_frame_analysis(am_compiler_ctx_t *ctx) {
                 d->slots[base + i].src = AM_FRAME_SRC_NONE;
 
                 size_t p = regions[r].parent;
-                if (p == SIZE_MAX || !regions[p].desc) continue;
-                am_frame_desc_t *pd = regions[p].desc;
-                for (uint32_t s = 0; s < pd->nbound + pd->nfree; s++) {
-                    if (pd->slots[s].varid == v) {
-                        d->slots[base + i].src = s;
-                        break;
-                    }
+                if (p == SIZE_MAX || p >= count) continue;
+
+                // 父帧槽位布局与 regions[p] 的 bound/fv 数组一致；二分查找即可。
+                size_t src = frame_region_find_slot(&regions[p], v, AM_BINDING_BOUND);
+                if (src == SIZE_MAX) {
+                    size_t fidx = frame_varid_find_sorted(regions[p].fv, regions[p].nfv, v);
+                    if (fidx != SIZE_MAX) src = regions[p].nbound + fidx;
                 }
+                if (src != SIZE_MAX) d->slots[base + i].src = (uint32_t)src;
             }
             regions[r].desc = d;
         }
@@ -469,8 +550,6 @@ done:
         if (regions[i].fv) am_free(alloc, regions[i].fv);
         if (regions[i].desc) am_free(alloc, regions[i].desc);
     }
-    if (order) am_free(alloc, order);
-    if (slot_of) am_free(alloc, slot_of);
     am_free(alloc, owner);
     am_free(alloc, regions);
     return table;

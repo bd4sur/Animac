@@ -15,11 +15,14 @@ extern "C" {
 
 // 基础数据结构 vocab：词典，即字符串集合，实现为不重复的字符串数组，保证相同的字符串在数组中至多存在一个
 // 该数据结构用于编译阶段，记录variable和symbol的集合，并通过递增index为其赋予am_varid_t或am_symbol_t
+struct am_vocab_index_t;
+
 typedef struct am_vocab_t {
     am_object_t base;
 
     size_t  capacity; // words数组的容量
     size_t  length;   // words数组实际容纳的元素数
+    struct am_vocab_index_t *index; // 字符串内容 -> words 下标的开放寻址索引（纯加速结构，不参与转储）
     wchar_t *words[]; // 弹性数组
 } am_vocab_t;
 
@@ -51,7 +54,12 @@ am_vocab_t *am_vocab_load(am_allocator_t *alloc, uint8_t *buffer, size_t offset)
 // 检查词典中是否存在某个词，返回其在vocab->words中的index。
 // 实现提示：将word与vocab->words中的词逐个进行比较，如果有相同的，返回其index；
 //           如果遍历完所有words也不存在相同的，返回SIZE_MAX，表示不存在。
+// 说明：内部使用开放寻址索引，平均 O(1)；小词典也走同一路径。
 size_t am_vocab_find(am_allocator_t *alloc,am_vocab_t *vocab, wchar_t *word);
+
+// 长度感知版本：word 的前 len 个字符构成待查词（不要求 NUL 结尾）。
+// 用于直接查询源码区间中的 token 文本，避免为每个 token 分配临时 NUL 缓冲区。
+size_t am_vocab_find_n(am_allocator_t *alloc, am_vocab_t *vocab, const wchar_t *word, size_t len);
 
 // 向词典中插入一个词，返回新的容器对象指针；失败返回 NULL。
 // 插入的 index 通过 out_index 输出；若 word 已存在，则返回原 vocab 指针并将已有 index 写入 out_index。
@@ -59,6 +67,13 @@ size_t am_vocab_find(am_allocator_t *alloc,am_vocab_t *vocab, wchar_t *word);
 //           若不存在，则尝试在vocab->words尾部插入word，成功则更新length字段并将新 index 写入 out_index，返回新的 vocab 指针。
 // 注意：插入过程可能触发扩容并重新分配vocab对象本身，因此调用者必须使用返回的指针替换原有容器对象指针。
 am_vocab_t *am_vocab_insert(am_allocator_t *alloc, am_vocab_t *vocab, wchar_t *word, size_t *out_index);
+
+// 长度感知版本：插入 word 的前 len 个字符构成的词（不要求 NUL 结尾）。
+am_vocab_t *am_vocab_insert_n(am_allocator_t *alloc, am_vocab_t *vocab, const wchar_t *word, size_t len, size_t *out_index);
+
+// 截断词典到 new_length：释放尾部词条并同步重建索引。
+// 容量远大于实际长度时可能压缩到新对象，因此返回的指针必须替换原 vocab 指针；失败时返回原指针。
+am_vocab_t *am_vocab_truncate(am_allocator_t *alloc, am_vocab_t *vocab, size_t new_length);
 
 // 根据index获取词
 // 实现提示：直接返回vocab->words[index]

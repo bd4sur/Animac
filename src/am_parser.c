@@ -433,13 +433,14 @@ static int32_t add_body_to_top_lambda(parser_ctx_t *ctx, am_value_t body) {
 }
 
 
-static am_varid_t ensure_varid(parser_ctx_t *ctx, wchar_t *word) {
-    if (!ctx || !ctx->ast || !ctx->ast->var_vocab || !ctx->ast->var_type) return SIZE_MAX;
-    size_t idx = am_vocab_find(ctx->ast->alloc, ctx->ast->var_vocab, word);
+static am_varid_t ensure_varid_n(parser_ctx_t *ctx, const wchar_t *word, size_t len) {
+    if (!ctx || !ctx->ast || !ctx->ast->var_vocab || !ctx->ast->var_type || !word) return SIZE_MAX;
+    size_t idx = am_vocab_find_n(ctx->ast->alloc, ctx->ast->var_vocab, word, len);
     if (idx != SIZE_MAX) return (am_varid_t)idx;
     size_t old_len = ctx->ast->var_vocab->length;
-    ctx->ast->var_vocab = am_vocab_insert(ctx->ast->alloc, ctx->ast->var_vocab, word, &idx);
-    if (!ctx->ast->var_vocab || idx == SIZE_MAX) return SIZE_MAX;
+    am_vocab_t *new_vocab = am_vocab_insert_n(ctx->ast->alloc, ctx->ast->var_vocab, word, len, &idx);
+    if (!new_vocab || idx == SIZE_MAX) return SIZE_MAX;
+    ctx->ast->var_vocab = new_vocab;
     // 新变量加入时，同步在 var_type 中追加默认类型
     if (idx == old_len) {
         am_list_t *vt = am_list_push(ctx->ast->alloc, ctx->ast->var_type,
@@ -448,6 +449,12 @@ static am_varid_t ensure_varid(parser_ctx_t *ctx, wchar_t *word) {
         ctx->ast->var_type = vt;
     }
     return (am_varid_t)idx;
+}
+
+
+static am_varid_t ensure_varid(parser_ctx_t *ctx, wchar_t *word) {
+    if (!word) return SIZE_MAX;
+    return ensure_varid_n(ctx, word, wcslen(word));
 }
 
 
@@ -461,14 +468,20 @@ static am_symbol_t ensure_symbol(parser_ctx_t *ctx, wchar_t *word) {
 }
 
 
-static int is_global_builtin_variable(const wchar_t *text) {
+static int is_global_builtin_variable_n(const wchar_t *text, size_t len) {
     if (!text) return 0;
     for (size_t i = 0; i < AM_GLOBAL_BUILTIN_VAR_NUM; i++) {
-        if (AM_GLOBAL_BUILTIN_VAR[i] && wcscmp(text, AM_GLOBAL_BUILTIN_VAR[i]) == 0) {
-            return 1;
-        }
+        const wchar_t *kw = AM_GLOBAL_BUILTIN_VAR[i];
+        if (!kw) continue;
+        if (wcsncmp(text, kw, len) == 0 && kw[len] == L'\0') return 1;
     }
     return 0;
+}
+
+
+static int is_global_builtin_variable(const wchar_t *text) {
+    if (!text) return 0;
+    return is_global_builtin_variable_n(text, wcslen(text));
 }
 
 
@@ -988,16 +1001,19 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
 
         case AM_TOKEN_TYPE_SYMBOL: {
             if (state == AM_PARSER_STATE_UNQUOTE) {
-                // 解除引用：去掉前导单引号，作为变量
-                wchar_t *text = token_text_dup(tok, ctx->ast->code);
-                if (!text) {
-                    parser_set_error(ctx, L"out of memory");
+                // 解除引用：去掉前导单引号，作为变量。
+                // 直接在源码区间上操作，避免为每个 token 分配临时缓冲区。
+                if (tok->index == SIZE_MAX) {
+                    parser_set_error(ctx, L"invalid symbol token");
                     return index;
                 }
-                wchar_t *var_text = text;
-                while (*var_text == L'\'') var_text++;
-                am_varid_t varid = ensure_varid(ctx, var_text);
-                free(text);
+                const wchar_t *var_text = &ctx->ast->code[tok->index];
+                size_t var_len = tok->length;
+                while (var_len > 0 && *var_text == L'\'') {
+                    var_text++;
+                    var_len--;
+                }
+                am_varid_t varid = ensure_varid_n(ctx, var_text, var_len);
                 if (varid == SIZE_MAX) {
                     parser_set_error(ctx, L"failed to create varid");
                     return index;
@@ -1059,17 +1075,18 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
                     value = am_make_value_of_symbol((am_symbol_t)tok->id);
                 }
                 else {
-                    wchar_t *var_text = token_text_dup(tok, ctx->ast->code);
-                    if (!var_text) {
-                        parser_set_error(ctx, L"out of memory");
+                    // 直接在源码区间上注册变量，避免为每个标识符 token 分配临时缓冲区。
+                    if (tok->index == SIZE_MAX) {
+                        parser_set_error(ctx, L"invalid identifier token");
                         return index;
                     }
+                    const wchar_t *var_text = &ctx->ast->code[tok->index];
+                    size_t var_len = tok->length;
 
                     // 按需将实际变量注册到 var_vocab；quote/quasiquote 中的标识符
                     // 在前面已被转换为 symbol，不会走到这里，因此不会污染 var_vocab。
-                    am_varid_t varid = ensure_varid(ctx, var_text);
+                    am_varid_t varid = ensure_varid_n(ctx, var_text, var_len);
                     if (varid == SIZE_MAX) {
-                        free(var_text);
                         parser_set_error(ctx, L"failed to create varid");
                         return index;
                     }
@@ -1080,34 +1097,28 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
                     if (special_app != AM_PARSER_SPECIAL_APP_NONE) {
                         if (am_list_set(ctx->ast->alloc, ctx->ast->var_type, (size_t)varid,
                                         am_make_value_of_uint(AM_VAR_TYPE_OLD)) != 0) {
-                            free(var_text);
                             parser_set_error(ctx, L"failed to set var_type");
                             return index;
                         }
                         value = am_make_value_of_varid(varid);
-                        free(var_text);
                     }
                     // EXT_REF 格式（前缀.后缀）保持原形，不参与 Alpha-renaming
                     else if (am_ast_check_ext_ref(ctx->ast, varid) == 0) {
                         if (am_list_set(ctx->ast->alloc, ctx->ast->var_type, (size_t)varid,
                                         am_make_value_of_uint(AM_VAR_TYPE_EXT_REF)) != 0) {
-                            free(var_text);
                             parser_set_error(ctx, L"failed to set var_type");
                             return index;
                         }
                         value = am_make_value_of_varid(varid);
-                        free(var_text);
                     }
                     // 全局内置变量不做 Alpha-renaming
-                    else if (is_global_builtin_variable(var_text)) {
+                    else if (is_global_builtin_variable_n(var_text, var_len)) {
                         value = am_make_value_of_varid(varid);
-                        free(var_text);
                     }
                     else {
                         // 普通变量：解析阶段保持原 varid，var_type 保持 OLD，
                         // Alpha-renaming 在后续独立的 ARN 阶段完成
                         value = am_make_value_of_varid(varid);
-                        free(var_text);
                     }
                 }
             }
@@ -1385,7 +1396,8 @@ static int32_t arn_add_lambda_params_to_scope(parser_ctx_t *ctx, am_handle_t lam
         am_value_t param = am_list_get(ast->alloc, lst, 2 + i);
         if (!am_value_is_varid(param)) continue;
 
-        am_scope_t *new_scope = am_scope_add_var(ast->alloc, scope, am_value_to_varid(param), AM_VALUE_NULL);
+        am_varid_t old_varid = am_value_to_varid(param);
+        am_scope_t *new_scope = am_scope_add_var(ast->alloc, scope, old_varid, AM_VALUE_NULL);
         if (!new_scope) return -1;
 
         if (new_scope != scope) {
@@ -1395,6 +1407,12 @@ static int32_t arn_add_lambda_params_to_scope(parser_ctx_t *ctx, am_handle_t lam
             }
             scope = new_scope;
         }
+
+        // 在注册绑定时就确定 ARN 新名字：同一 (varid, lambda) 只生成一次，
+        // 后续每次变量出现直接查缓存，避免重复 swprintf + 词典查找。
+        am_varid_t renamed = am_ast_make_unique_variable(ast, old_varid, lambda_handle);
+        if (renamed == SIZE_MAX) return -1;
+        if (am_scope_set_renamed_varid(ast->alloc, scope, old_varid, renamed) != 0) return -1;
     }
 
     return 0;
@@ -1464,8 +1482,9 @@ static int32_t arn_add_defines_to_scope(parser_ctx_t *ctx, arn_define_collect_t 
 
         am_scope_t *scope = (am_scope_t *)am_value_to_ptr(scope_val);
 
-        am_scope_t *new_scope = am_scope_add_var(ast->alloc, scope,
-                                                  defines->entries[i].varid, AM_VALUE_NULL);
+        am_varid_t old_varid = defines->entries[i].varid;
+        am_handle_t lambda_handle = defines->entries[i].lambda_handle;
+        am_scope_t *new_scope = am_scope_add_var(ast->alloc, scope, old_varid, AM_VALUE_NULL);
         if (!new_scope) return -1;
 
         if (new_scope != scope) {
@@ -1475,6 +1494,11 @@ static int32_t arn_add_defines_to_scope(parser_ctx_t *ctx, arn_define_collect_t 
             }
             scope = new_scope;
         }
+
+        // 同参数：注册绑定时预生成 ARN 新名字，后续出现直接查缓存。
+        am_varid_t renamed = am_ast_make_unique_variable(ast, old_varid, lambda_handle);
+        if (renamed == SIZE_MAX) return -1;
+        if (am_scope_set_renamed_varid(ast->alloc, scope, old_varid, renamed) != 0) return -1;
     }
 
     return 0;
@@ -1492,6 +1516,17 @@ static int arn_should_skip_var_type(am_ast_t *ast, am_varid_t varid) {
             t == AM_VAR_TYPE_IMPORT_REF ||
             t == AM_VAR_TYPE_NATIVE_REF ||
             t == AM_VAR_TYPE_EXT_REF);
+}
+
+
+// 由 lambda 把柄取对应的 scope 对象；不存在返回 NULL。
+static am_scope_t *arn_get_scope(am_ast_t *ast, am_handle_t lambda_handle) {
+    if (lambda_handle == AM_HANDLE_NULL) return NULL;
+    am_handle_t scope_handle = am_ast_get_scope(ast, lambda_handle);
+    if (scope_handle == AM_HANDLE_NULL) return NULL;
+    am_value_t scope_val = am_ast_get_node(ast, scope_handle);
+    if (!am_value_is_ptr(scope_val)) return NULL;
+    return (am_scope_t *)am_value_to_ptr(scope_val);
 }
 
 
@@ -1529,10 +1564,23 @@ static void arn_rename_varid(parser_ctx_t *ctx, am_handle_t node_handle, am_list
         return;
     }
 
-    am_varid_t new_varid = am_ast_make_unique_variable(ast, old_varid, lambda_handle);
+    am_scope_t *scope = arn_get_scope(ast, lambda_handle);
+    am_varid_t new_varid = SIZE_MAX;
+
+    // 绑定变量在注册 scope 时已预生成新名字；命中则直接复用，
+    // 未命中（例如分析缺口）再生成并回填缓存。
+    if (scope) new_varid = am_scope_get_renamed_varid(ast->alloc, scope, old_varid);
+
     if (new_varid == SIZE_MAX) {
-        parser_set_error(ctx, L"failed to create unique variable");
-        return;
+        new_varid = am_ast_make_unique_variable(ast, old_varid, lambda_handle);
+        if (new_varid == SIZE_MAX) {
+            parser_set_error(ctx, L"failed to create unique variable");
+            return;
+        }
+        if (scope && am_scope_set_renamed_varid(ast->alloc, scope, old_varid, new_varid) != 0) {
+            parser_set_error(ctx, L"failed to cache renamed variable");
+            return;
+        }
     }
 
     if (am_list_set(ast->alloc, lst, index, am_make_value_of_varid(new_varid)) != 0) {

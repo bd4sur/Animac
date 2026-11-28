@@ -1386,13 +1386,13 @@ static int32_t compiler_stack_effect(am_compiler_ctx_t *ctx, am_iaddr_t iaddr) {
 
 static int32_t compiler_depth_add_entry(am_allocator_t *alloc, compiler_depth_entry_t **entries,
                                          size_t *count, size_t *capacity,
+                                         uint8_t *seen, size_t icount,
                                          am_iaddr_t iaddr, size_t init_depth) {
-    if (iaddr == SIZE_MAX) return 0;
+    if (iaddr == SIZE_MAX || iaddr >= icount) return 0;
 
-    // 去重
-    for (size_t i = 0; i < *count; i++) {
-        if ((*entries)[i].iaddr == iaddr) return 0;
-    }
+    // 用 iaddr 直接索引去重：每个入口只加入一次，避免 O(入口数²) 的线性去重。
+    if (seen[iaddr]) return 0;
+    seen[iaddr] = 1;
 
     if (*count >= *capacity) {
         size_t new_cap = *capacity ? *capacity * 2 : 16;
@@ -1417,15 +1417,14 @@ typedef struct {
 
 
 // 使用显式栈的迭代 DFS，避免循环体净压栈导致 C 调用栈溢出。
+// 说明：best_depth/stamp/stack 由调用方一次性分配并复用；每个入口用不同的 generation
+//       标记访问状态，不再对每个入口清零整个 best_depth 数组。
 static void compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, size_t init_depth,
-                                   size_t *best_depth, size_t *global_max) {
+                                   size_t *best_depth, size_t *global_max,
+                                   compiler_depth_frame_t *stack, size_t stack_capacity,
+                                   uint64_t *stamp, uint64_t gen) {
     if (!ctx || entry >= ctx->icount) return;
 
-    compiler_depth_frame_t *stack = (compiler_depth_frame_t *)am_malloc(
-        ctx->ast->alloc, ctx->icount * 4 * sizeof(compiler_depth_frame_t));
-    if (!stack) return;
-
-    size_t stack_capacity = ctx->icount * 4;
     size_t stack_top = 0;
     stack[stack_top].iaddr = entry;
     stack[stack_top].depth = init_depth;
@@ -1437,10 +1436,11 @@ static void compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, size
         size_t depth = frame.depth;
 
         if (iaddr >= ctx->icount) continue;
-        if (best_depth[iaddr] != SIZE_MAX && depth <= best_depth[iaddr]) continue;
+        if (stamp[iaddr] == gen && best_depth[iaddr] != SIZE_MAX && depth <= best_depth[iaddr]) continue;
         // 防止循环体净压栈导致无限展开：深度超过指令数时停止跟随该路径
         if (depth > ctx->icount + 16) continue;
 
+        stamp[iaddr] = gen;
         best_depth[iaddr] = depth;
         if (depth > *global_max) *global_max = depth;
 
@@ -1518,8 +1518,6 @@ static void compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, size
 
         #undef DEPTH_PUSH
     }
-
-    am_free(ctx->ast->alloc, stack);
 }
 
 
@@ -1531,8 +1529,13 @@ size_t am_compiler_opstack_depth_analysis(am_compiler_ctx_t *ctx) {
     size_t entry_count = 0;
     size_t entry_capacity = 0;
 
+    uint8_t *seen = (uint8_t *)am_calloc(ctx->ast->alloc, ctx->icount);
+    if (!seen) return SIZE_MAX;
+
     // 程序入口
-    if (compiler_depth_add_entry(ctx->ast->alloc, &entries, &entry_count, &entry_capacity, 0, 0) != 0) {
+    if (compiler_depth_add_entry(ctx->ast->alloc, &entries, &entry_count, &entry_capacity,
+                                  seen, ctx->icount, 0, 0) != 0) {
+        am_free(ctx->ast->alloc, seen);
         am_free(ctx->ast->alloc, entries);
         return SIZE_MAX;
     }
@@ -1557,7 +1560,8 @@ size_t am_compiler_opstack_depth_analysis(am_compiler_ctx_t *ctx) {
             }
 
             if (compiler_depth_add_entry(ctx->ast->alloc, &entries, &entry_count, &entry_capacity,
-                                          iaddr, (size_t)n_param) != 0) {
+                                          seen, ctx->icount, iaddr, (size_t)n_param) != 0) {
+                am_free(ctx->ast->alloc, seen);
                 am_free(ctx->ast->alloc, entries);
                 return SIZE_MAX;
             }
@@ -1582,25 +1586,41 @@ size_t am_compiler_opstack_depth_analysis(am_compiler_ctx_t *ctx) {
         }
 
         if (compiler_depth_add_entry(ctx->ast->alloc, &entries, &entry_count, &entry_capacity,
-                                      target, n_param) != 0) {
+                                      seen, ctx->icount, target, n_param) != 0) {
+            am_free(ctx->ast->alloc, seen);
             am_free(ctx->ast->alloc, entries);
             return SIZE_MAX;
         }
     }
 
+    am_free(ctx->ast->alloc, seen);
+
+    if (ctx->icount > SIZE_MAX / sizeof(size_t) ||
+        ctx->icount > SIZE_MAX / 4 / sizeof(compiler_depth_frame_t)) {
+        am_free(ctx->ast->alloc, entries);
+        return SIZE_MAX;
+    }
+
     size_t *best_depth = (size_t *)am_malloc(ctx->ast->alloc, ctx->icount * sizeof(size_t));
-    if (!best_depth) {
+    uint64_t *stamp = (uint64_t *)am_calloc(ctx->ast->alloc, ctx->icount * sizeof(uint64_t));
+    compiler_depth_frame_t *stack = (compiler_depth_frame_t *)am_malloc(
+        ctx->ast->alloc, ctx->icount * 4 * sizeof(compiler_depth_frame_t));
+    if (!best_depth || !stamp || !stack) {
+        am_free(ctx->ast->alloc, best_depth);
+        am_free(ctx->ast->alloc, stamp);
+        am_free(ctx->ast->alloc, stack);
         am_free(ctx->ast->alloc, entries);
         return SIZE_MAX;
     }
 
     for (size_t i = 0; i < entry_count; i++) {
-        for (am_iaddr_t j = 0; j < ctx->icount; j++) {
-            best_depth[j] = SIZE_MAX;
-        }
-        compiler_depth_search(ctx, entries[i].iaddr, entries[i].init_depth, best_depth, &global_max);
+        compiler_depth_search(ctx, entries[i].iaddr, entries[i].init_depth,
+                              best_depth, &global_max,
+                              stack, ctx->icount * 4, stamp, (uint64_t)i + 1);
     }
 
+    am_free(ctx->ast->alloc, stack);
+    am_free(ctx->ast->alloc, stamp);
     am_free(ctx->ast->alloc, best_depth);
     am_free(ctx->ast->alloc, entries);
 

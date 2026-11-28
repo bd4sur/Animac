@@ -1962,31 +1962,9 @@ static void eval_shrink_var_type(am_process_t *proc, size_t old_len) {
 static void eval_shrink_var_vocab(am_process_t *proc, size_t old_len) {
     if (!proc || !proc->var_vocab) return;
 
-    // 释放 eval 引入的所有尾部 var_vocab 条目，保持 var_vocab / var_type 同步
-    while (proc->var_vocab->length > old_len) {
-        size_t idx = proc->var_vocab->length - 1;
-        wchar_t *word = proc->var_vocab->words[idx];
-        if (word) {
-            am_free(proc->vm_alloc, word);
-            proc->var_vocab->words[idx] = NULL;
-        }
-        proc->var_vocab->length--;
-    }
-
-    if (proc->var_vocab->length == old_len && proc->var_vocab->capacity > old_len * 2 + 8) {
-        am_vocab_t *new_vocab = am_vocab_create(proc->vm_alloc,
-                                                old_len > 0 ? old_len : 4);
-        if (!new_vocab) return;
-
-        new_vocab->length = old_len;
-        for (size_t i = 0; i < old_len; i++) {
-            new_vocab->words[i] = proc->var_vocab->words[i];
-            proc->var_vocab->words[i] = NULL;
-        }
-        proc->var_vocab->length = 0;
-        am_vocab_destroy(proc->vm_alloc, proc->var_vocab);
-        proc->var_vocab = new_vocab;
-    }
+    // 释放 eval 引入的所有尾部 var_vocab 条目，保持 var_vocab / var_type 同步。
+    // 统一走 am_vocab_truncate：它会同步重建索引，避免直接改 length 造成索引悬挂。
+    proc->var_vocab = am_vocab_truncate(proc->vm_alloc, proc->var_vocab, old_len);
 }
 
 

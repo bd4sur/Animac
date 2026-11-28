@@ -7095,3 +7095,193 @@ C 系（不固定 + 序列点）被公认为缺陷温床，后来的 C++17 甚�
 ------------------------------------
 
 
+
+# 2026-11-28 编译前端性能优化专项（阶段 0/1）
+
+> 范围：仅 C 实现（`src/*.c`、`include/*.h`），不涉及 `typescript/`。
+> 目标：解决编译阶段（lexer/parse/link/compile）的超线性热点与无谓内存分配；不改变语言语义、IL 语义和模块磁盘格式。
+> 阶段 0 已提交为 `83acab9`；阶段 1 为本次提交。
+
+## 一、调研结论
+
+1. 编译阶段的主要瓶颈不是缺少经典 IL 优化，而是前端数据结构与重复分析：
+   - `am_vocab` 线性字符串查找：`O(token 数 × 词典长度)`；
+   - `compile_lambda` 每个 λ 都全堆扫描顶层 λ：`O(λ 数 × heap 容量)`；
+   - 栈深分析每个入口清空 `best_depth` 并重新分配大 DFS 栈：`O(入口数 × ilcode)`；
+   - 帧分析逐区间扫描整个 ilcode、线性找父区间、线性插排、线性查槽位；
+   - 尾调用判定对每个 application 线性扫描 `tailcall_handles`；
+   - ARN 每个变量出现逐层上溯 scope 并重复生成同一新名字。
+2. 另外存在明显的常数因子问题：
+   - token 数组按“源码字符数 × 56B”分配并清零；
+   - AST list 初始容量 32，小列表严重浪费；
+   - `am_heap_set` 每次 3 次哈希查找；
+   - 每个标识符 token 一次临时 `malloc/free`；
+   - 每个变量编译时重复 37 次内建名 `wcscmp`；
+   - 字符串驻留对同一字符串哈希多次。
+3. 合成用例 `big_defs` 每翻倍耗时约 4×，是典型二次复杂度；真实用例多数只有 1–10ms，优化主要解决生成代码、大字符串、REPL 与 MCU 场景的规模化问题。
+
+## 二、阶段 0（已提交 `83acab9`）
+
+| 改进 | 实现 |
+|---|---|
+| 顶层 λ 缓存 | `am_compiler_ctx_t` 增加 `top_lambda_handle`；`am_compile_all` 解析一次，`compile_lambda` 直接使用，消除每 λ 全堆扫描 |
+| 尾调用判定 | `compiler_is_tailcall` 惰性构建 `tailcall_set` 哈希集合，O(1) 查询 |
+| scope 大表索引 | `am_scope_t` 增加可选开放寻址索引；`length < 16` 保持线性，达到阈值才建立；失败自动退回线性 |
+| token 数组 | 由按字符数 `calloc` 改为动态扩容：初始容量按 `clamp(code_len/4+64, 256, 16384)`，不足时 `am_lexer` 返回容量错误、扩容后重试 |
+| AST list 容量 | lambda/slist 初始容量 32 → 4，小列表不再浪费 256B/节点 |
+| 关键字 id | `am_build_symbol_vocabulary` 正常路径直接复用 lexer 已写入的 `t->id`，避免重复文本比较 |
+
+阶段 0 同时修复了一个潜在越界：
+
+- 原 token 上界 `wcslen+1` 不安全：`{` 一个字符会产生 2 个 token（`LB` + 虚拟 `begin`）。现在 `am_lexer` 显式接收 `token_capacity`，容量不足返回 `AM_LEXER_ERR_CAPACITY`，`am_parse` 几何扩容后重试。
+- `am_lexer` 接口由 `(code, tokens)` 变为 `(code, tokens, token_capacity)`；仓库内唯一调用点已同步更新。
+
+阶段 0 效果（`big_defs` N=8000）：
+
+- parse：4.65s → 4.65s（词典热点仍在，阶段 1 处理）；
+- compile：5.38s → 2.45s；
+- total：10.03s → 7.10s；
+- `llm_model.scm` parse：39.5ms → 11.9ms（token 数组动态化）；
+- `llm.scm` total：约 63ms → 约 35ms。
+
+## 三、阶段 1（本次提交）
+
+### 1. `am_vocab` 哈希索引与长度感知 API
+
+文件：`include/am_vocab.h`、`src/am_vocab.c`。
+
+- 保持 `words[]` 的插入顺序不变（varid/symbol id 必须稳定），另建“字符串内容 → words 下标”的开放寻址索引；
+- 索引不参与 dump/load；`am_vocab_create/copy/load` 建索引，`resize` 迁移索引，`destroy` 释放；
+- 新增 `am_vocab_find_n/insert_n`，直接对源码区间中的 token 文本哈希/比较，避免每 token 临时 NUL 缓冲区；
+- 索引扩容失败时自动销毁索引、退回线性查找，语义不变；
+- 新增 `am_vocab_truncate`：截断尾部词条、同步重建索引，并在容量过大时压缩到新对象。
+
+阶段 1 同时把 parser 的标识符/符号注册改为长度感知：
+
+- `parse_identifier` 直接使用 `&ast->code[tok->index]` + `tok->length`；
+- `am_build_symbol_vocabulary` 的 SYMBOL 分支使用 `am_vocab_insert_n`；
+- 新增 `is_global_builtin_variable_n`，避免为内建名判断复制 token 文本。
+
+### 2. `System.eval` 词典截断修复
+
+回归中发现：`eval_shrink_var_vocab` 原来直接修改 `proc->var_vocab->length` 并把尾部 `words[i]` 置 NULL，会悬挂新增的词典索引。普通回归不一定暴露，但 `-DAM_CLOSURE_VERIFY` 下 `test_eval.scm` 直接段错误。
+
+修复：
+
+- `eval_shrink_var_vocab` 统一调用 `am_vocab_truncate`；
+- 截断后重建索引，必要时压缩容量；
+- 全部 46 个主回归用例在 `AM_CLOSURE_VERIFY` 下通过。
+
+### 3. 操作数栈深度分析
+
+文件：`src/am_compiler.c`。
+
+- 入口去重由线性扫描改为 `iaddr → seen` 数组，O(1)；
+- `best_depth`、`stamp`、DFS `stack` 一次性分配并复用；
+- 每个入口用 `uint64_t generation` 标记访问状态，不再对每个入口清零整个 `best_depth`；
+- 保留原有 `icount*4` 栈上限与深度上限防御语义。
+
+### 4. 闭包帧分析
+
+文件：`src/am_frame.c`。
+
+- BOUND/REF 改为单遍遍历 ilcode，按 `owner[i]` 追加到对应区间，最后统一 `qsort + unique`；不再对每个区间扫描整个 ilcode；
+- 变量集合统一使用“追加 → 排序去重 → 二分查找”，替代线性 `varid_set_add/contains`；
+- 父区间由“每个 λ 线性查找”改为 `handle → region_index` 哈希映射（失败退回线性）；
+- 深度排序由插入排序改为 `qsort`，深度预计算一次；
+- FV 传播改为“子先父后”：子 λ 的 FV 立即上提到父 λ，父 λ 处理时统一去重；
+- 槽位查找由逐指令线性扫描 descriptor 改为对区间有序 bound/fv 数组二分；
+- `mutated` 集合改为排序去重 + 二分；
+- 帧描述符、槽位布局、`src` 语义与改造前保持一致，`AM_FRAME_TRACE` 的改写计数逐用例相同。
+
+### 5. ARN 重命名缓存
+
+文件：`include/am_scope.h`、`src/am_scope.c`、`src/am_parser.c`。
+
+- `am_scope_binding_t` 增加 `renamed_varid`；
+- scope 索引槽位由“存 varid”改为“存 binding 下标”，支持从 varid 直接取 binding；
+- 新增 `am_scope_get_renamed_varid / am_scope_set_renamed_varid`；
+- 参数/define 注册到 scope 时预生成一次 ARN 新名字；后续每次变量出现直接查缓存，避免重复 `swprintf + 词典查找`；
+- 未命中缓存时仍按原逻辑生成并回填，保证分析缺口安全。
+
+### 6. 其他健壮性修复
+
+- `am_ast_make_unique_variable` / `am_scope` 相关新词条插入失败时保留旧 vocab 指针，避免 OOM 路径丢失容器；
+- `am_ast_make_wstring_node` 对 `am_strindex_get_all` 的候选数增加 `SIZE_MAX` 与乘法溢出保护，消除 amalgamation 构建中的 `-Walloc-size-larger-than` 警告；
+- `am_vocab_word_equals` 增加空指针保护。
+
+## 四、性能实测
+
+环境：x86-64，gcc 13.3，`-O3`（基准程序 `-O2`）。合成用例为 N 个“定义 + λ + 调用”：
+
+| N | 原始 total | 阶段 0 | 阶段 1 | 原始 parse → 阶段 1 | 原始 compile → 阶段 1 |
+|---:|---:|---:|---:|---:|---:|
+| 1000 | 0.1442s | 0.1117s | **0.0088s** | 0.0757 → 0.0066 | 0.0681 → 0.0019 |
+| 2000 | 0.5475s | 0.4568s | **0.0178s** | 0.2990 → 0.0133 | 0.2477 → 0.0038 |
+| 4000 | 2.2897s | 1.9117s | **0.0368s** | 1.0977 → 0.0276 | 1.1902 → 0.0077 |
+| 8000 | 10.0321s | 7.0993s | **0.0820s** | 4.6511 → 0.0611 | 5.3770 → 0.0179 |
+
+N=8000 总体约 **122×**；compile 约 **300×**，parse 约 **76×**。每翻倍增长由约 4× 降到约 2.2×。
+
+真实用例（原始 → 阶段 1，约值）：
+
+| 文件 | 原始 total | 阶段 1 |
+|---|---:|---:|
+| `json.scm` | 4.2ms | **2.2ms** |
+| `dpll.scm` | 4.0ms | **1.3ms** |
+| `linalg.scm` | 4.0ms | **2.6ms** |
+| `mlp.scm` | 8.0ms | **3.6ms** |
+| `syntax_torture.scm` | 1.6ms | **0.9ms** |
+| `llm.scm` | 64.3ms | **29.4ms** |
+| `llm_model.scm` | 39.5ms | **11.6ms** |
+
+## 五、内存实测
+
+测量方式：原始版本 / 阶段 0 / 阶段 1 分别构建同一测量程序，固定 512MB 内存池，统计 `am_allocator_pool_vm_used()`（compile 结束后驻留）与采样峰值（含分析临时缓冲），仅统计 `parse → link → compile`。
+
+持久占用（MB）：
+
+| 用例 | 原始 | 阶段 0 | 阶段 1 | 阶段1 vs 原始 |
+|---|---:|---:|---:|---:|
+| `big_defs_8000` | 66.1 | 35.3 | **35.8** | **−46%** |
+| `big_builtin`（90 万 token） | 210.7 | 118.2 | **118.2** | **−44%** |
+| `llm_model`（1.38MB 字符串） | 94.0 | 17.6 | **17.6** | **−81%** |
+| `llm.scm` | 14.5 | 12.8 | **12.8** | **−12%** |
+
+峰值占用（MB，含编译期临时缓冲）：
+
+| 用例 | 原始 | 阶段 0 | 阶段 1 | 阶段1 vs 原始 |
+|---|---:|---:|---:|---:|
+| `big_defs_8000` | 73.6 | 43.3 | **44.6** | **−39%** |
+| `big_builtin` | 236.8 | 144.3 | **147.5** | **−38%** |
+| `llm_model` | 94.0 | 17.55 | **17.55** | **−81%** |
+| `llm.scm` | 109.1 | 30.4 | **30.5** | **−72%** |
+| `json.scm` | 2.49 | 1.53 | **1.58** | −37% |
+| `mlp.scm` | 2.95 | 1.78 | **1.76** | −40% |
+| `syntax_torture.scm` | 1.41 | 0.71 | **0.69** | −51% |
+
+内存变化来源：
+
+- token 数组：`llm_model` 77.3MB → 0.9MB；`big_builtin` 106.4MB → 58.7MB；`big_defs_8000` 35.0MB → 17.5MB；
+- AST list 初始容量 32 → 4：`big_builtin` 约 20 万节点，节省约 44.8MB；`big_defs_8000` 约 4.8 万节点，节省约 10.7MB；
+- 阶段 1 新增 `am_vocab` 索引：约 16–21B/词条；`big_defs_8000` 的 32k 词条约 +0.5MB（持久 +1.7%）；
+- 阶段 1 新增栈深分析 `stamp/seen`：约 +9B/指令；400k IL 的 `big_builtin` 峰值约 +3.2MB；
+- 当前剩余大项：token 数组（token 密集型约 50%）、wstring 逐字符 8B（大字符串型约 11MB/1.38M 字符）、栈深分析 `4×ilcode×16B` 临时栈（400k IL 约 25.6MB）。
+
+## 六、回归与验证
+
+1. 构建：`make -j4` 通过，无警告；`make main_amalg` 通过，0 warning。
+2. IL 一致性：`test/*.scm` 全部文件与改造前对比，`ilcode_length` / `opstack_depth` 完全一致；`AM_FRAME_TRACE` 的 `[frame-rewrite]` 各计数逐用例一致。
+3. 主回归：`bash testall.sh` 通过，16 组 PASS 汇总全部 `FAIL: 0`。
+4. 错误用例：`bash testall_errors.sh` → `COMPILE-ERROR PASS: 20 FAIL: 0`。
+5. 单文件形态：`bash testall_amalg.sh` 通过。
+6. 闭包影子验证：`-DAM_CLOSURE_VERIFY` 构建独立二进制跑 46 个主回归用例，无 `closure-verify` 不一致、无 abort、无段错误。
+7. 模块转储/加载：`big_defs_1000.scm` dump → load 后输出 `999000`，覆盖大词典、帧表与索引重建。
+8. 边界：全 `{` 输入 4004 token / 2013 字符不再越界；合法 `{ ... }` 程序输出 `1234`；`test_eval.scm` 多次 eval 的 `var_vocab` 截断/重建路径通过。
+
+## 七、约束与后续
+
+- `am_vocab` 索引不参与模块磁盘格式；加载端重建。`am_vocab_truncate` 可能返回新指针，调用方必须替换。
+- `am_lexer` 容量接口变更属于源码级 API 变更，已同步仓库内唯一调用点。
+- 单值栈纪律、`call/cc`、`dynamic-wind`、帧描述符槽位语义、`System.eval` 的 shift/merge 均未改变。
+- 阶段 2 方向：每 varid 内建/native 分类缓存、label 数组化、`am_heap_set/alloc/free` 单次查找与稠密迭代、token 结构瘦身/编译后释放、栈深分析临时栈缩减、wstring 紧凑存储、`am_ast_merge` 与 import 引用解析优化、REPL 增量编译。

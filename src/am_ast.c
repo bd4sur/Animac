@@ -922,11 +922,18 @@ size_t am_build_symbol_vocabulary(am_ast_t *ast) {
             }
         }
         else if (t->type == AM_TOKEN_TYPE_SYMBOL) {
-            wchar_t *text = am_token_text_dup(t, ast->code);
-            if (!text) return 0;
-            size_t idx;
-            ast->symbol_vocab = am_vocab_insert(ast->alloc, ast->symbol_vocab, text, &idx);
-            free(text);
+            size_t idx = SIZE_MAX;
+            if (t->index != SIZE_MAX) {
+                // 直接在源码区间上插入，避免为每个 symbol token 分配临时缓冲区。
+                ast->symbol_vocab = am_vocab_insert_n(ast->alloc, ast->symbol_vocab,
+                                                       &ast->code[t->index], t->length, &idx);
+            } else {
+                // 虚拟 token 兜底（当前词法器不会产生虚拟 SYMBOL token）。
+                wchar_t *text = am_token_text_dup(t, ast->code);
+                if (!text) return 0;
+                ast->symbol_vocab = am_vocab_insert(ast->alloc, ast->symbol_vocab, text, &idx);
+                free(text);
+            }
             if (!ast->symbol_vocab || idx == SIZE_MAX) return 0;
             t->id = idx;
         }
@@ -1169,6 +1176,10 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
     // 在 strindex 中查找候选 handle
     size_t n_candidates = am_strindex_get_all(ast->alloc, ast->strindex, text, NULL, 0);
     if (n_candidates > 0) {
+        if (n_candidates == SIZE_MAX || n_candidates > SIZE_MAX / sizeof(am_value_t)) {
+            free(text);
+            return AM_HANDLE_NULL;
+        }
         am_value_t *candidates = (am_value_t *)malloc(n_candidates * sizeof(am_value_t));
         if (!candidates) {
             free(text);
@@ -1664,10 +1675,12 @@ am_varid_t am_ast_make_unique_variable(am_ast_t *ast, am_varid_t varid, am_handl
 
     size_t old_len = ast->var_vocab->length;
     size_t new_varid;
-    ast->var_vocab = am_vocab_insert(ast->alloc, ast->var_vocab, new_name, &new_varid);
+    am_vocab_t *new_vocab = am_vocab_insert_n(ast->alloc, ast->var_vocab, new_name,
+                                               (size_t)n, &new_varid);
     am_free(ast->alloc, new_name);
 
-    if (!ast->var_vocab || new_varid == SIZE_MAX) return SIZE_MAX;
+    if (!new_vocab || new_varid == SIZE_MAX) return SIZE_MAX;
+    ast->var_vocab = new_vocab;
     // 新变量加入时，同步在 var_type 中追加默认类型
     if (new_varid == old_len) {
         am_list_t *vt = am_list_push(ast->alloc, ast->var_type,
@@ -1702,10 +1715,12 @@ am_varid_t am_ast_make_unique_module_alias(am_ast_t *ast, am_varid_t alias_varid
 
     size_t old_len = ast->var_vocab->length;
     size_t new_varid;
-    ast->var_vocab = am_vocab_insert(ast->alloc, ast->var_vocab, new_name, &new_varid);
+    am_vocab_t *new_vocab = am_vocab_insert_n(ast->alloc, ast->var_vocab, new_name,
+                                               (size_t)n, &new_varid);
     am_free(ast->alloc, new_name);
 
-    if (!ast->var_vocab || new_varid == SIZE_MAX) return SIZE_MAX;
+    if (!new_vocab || new_varid == SIZE_MAX) return SIZE_MAX;
+    ast->var_vocab = new_vocab;
 
     // 设置 var_type 为 AM_VAR_TYPE_IMPORT_ALIAS
     if (new_varid == old_len) {
@@ -1748,10 +1763,12 @@ am_varid_t am_ast_make_unique_import_ref(am_ast_t *ast, am_varid_t import_ref_va
 
     size_t old_len = ast->var_vocab->length;
     size_t new_varid;
-    ast->var_vocab = am_vocab_insert(ast->alloc, ast->var_vocab, new_name, &new_varid);
+    am_vocab_t *new_vocab = am_vocab_insert_n(ast->alloc, ast->var_vocab, new_name,
+                                               (size_t)n, &new_varid);
     am_free(ast->alloc, new_name);
 
-    if (!ast->var_vocab || new_varid == SIZE_MAX) return SIZE_MAX;
+    if (!new_vocab || new_varid == SIZE_MAX) return SIZE_MAX;
+    ast->var_vocab = new_vocab;
 
     // 设置 var_type 为 AM_VAR_TYPE_IMPORT_REF
     if (new_varid == old_len) {

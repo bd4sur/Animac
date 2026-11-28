@@ -21,6 +21,7 @@ extern "C" {
 typedef struct am_scope_binding_t {
     am_varid_t  varid;
     am_value_t  value;
+    am_varid_t  renamed_varid; // ARN 后的新 varid；SIZE_MAX 表示尚未生成
 } am_scope_binding_t;
 
 // 环境帧（支持扩容）
@@ -53,6 +54,13 @@ uint8_t *am_scope_dump(am_allocator_t *alloc, am_scope_t *scope, size_t *size);
 
 // 查询是否存在变量绑定。存在返回 0，不存在或 scope 为 NULL 返回 -1。
 int32_t am_scope_has_var(am_allocator_t *alloc, am_scope_t *scope, am_varid_t variable);
+
+// 查询某个绑定变量在 ARN 后对应的新 varid。未找到绑定或尚未生成时返回 SIZE_MAX。
+am_varid_t am_scope_get_renamed_varid(am_allocator_t *alloc, am_scope_t *scope, am_varid_t variable);
+
+// 登记某个绑定变量在 ARN 后对应的新 varid。成功返回 0，未找到绑定返回 -1。
+int32_t am_scope_set_renamed_varid(am_allocator_t *alloc, am_scope_t *scope,
+                                    am_varid_t variable, am_varid_t renamed_varid);
 
 // 新增一个变量绑定。若已存在相同变量，则返回NULL表示失败。
 // 如涉及扩容，返回新闭包对象指针；否则返回原指针。扩容失败返回NULL。
