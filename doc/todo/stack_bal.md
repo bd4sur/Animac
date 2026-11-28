@@ -315,3 +315,19 @@ int32_t am_native_Lib_func(am_runtime_t *rt, am_process_t *proc) {
 - 异步范式正确：read/write 阻塞压 0 不 step，wake_process 恰好补压 1 个值并 step；唯一缺陷是 wake push 失败静默永久挂起（am_runtime.c:105）。
 - fork 双边各压 1 值、父进程先 step 后深拷贝；exec 成功换栈/失败压 -1（净 0）；exit 终止型合法例外。
 - 【实测】`(display (System.clear_timeout 0))` → 打印空行（语句型 native 不压值，display 弹走别人的值，与 §3.1 同类静默错乱）；`(display (Table.set t "k" 1))` → 打印 `#undefined`（表达式型 native 行为正确）。
+
+## 14. 2026-11 代码生成更新：VALUE/EFFECT 双模式与 call_dyn
+
+方案 A 的“单值纪律”不变，但代码生成不再依赖“先补值再 pop”的保守写法：
+
+- **值位置**：净 +1，保持原契约。
+- **语句位置（EFFECT）**：净 0。`define`/`set!`/`display`/`while` 体/非末尾表达式直接按丢弃结果编译；纯字面量、`quote`/字符串/`lambda` 字面量直接不发射；变量 `load` 仍发射（未定义变量必须报错）后 `pop`。
+- **`call_dyn` / `tailcall_dyn`（opcode 68/69）**：
+  - 栈布局 `[target, arg1..argN]`，argN 在栈顶，操作数为 argc；
+  - VM 把 target 从实参下方取出，参数保持原顺序；
+  - 栈效应：`call_dyn = -argc`，`tailcall_dyn` 不返回；
+  - 取代 η 变换临时 λ，因此复杂调用点不再产生临时 λ 帧区间。
+- **常量折叠/清理**：编译期折叠常量 `if` 与恒假 `while`；删除跳到下一条实际保留指令的冗余 `goto`，同步重映射标签与 λ 区间。
+- **禁止静态不可达删除**：一等续体可恢复到任意捕获点，`call/cc` 下“不可达”不成立。初版删除无条件转移后的指令曾导致 `test_dw_complex_eval_async` 失败。
+- **回归要求**：`test/*.scm` 的 `ilcode_length`/`opstack_depth` 不再要求与旧版逐值一致（IL 被有意缩短），但必须通过 `testall.sh`、`testall_errors.sh`、`testall_amalg.sh` 和 `-DAM_CLOSURE_VERIFY` 全量影子验证；`AM_FRAME_TRACE` 的 slot 改写计数应与旧版一致或更优。
+- **已知交互**：`System.eval` 的 `op_evalcleanup` 仍全堆扫描；更少的 eval 指令数会增加周期 GC 之间的堆增长，可能放大 O(n²) 扫描。`test_eval.scm` 是当前唯一显著回归，后续应改为范围清理或分配量驱动 GC。

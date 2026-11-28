@@ -632,6 +632,8 @@ const char *am_debug_opcode_name(uint32_t opcode) {
         case AM_VM_OP_call:        return "call";
         case AM_VM_OP_callnative:  return "callnative";
         case AM_VM_OP_tailcall:    return "tailcall";
+        case AM_VM_OP_call_dyn:    return "call_dyn";
+        case AM_VM_OP_tailcall_dyn:return "tailcall_dyn";
         case AM_VM_OP_return:      return "return";
         case AM_VM_OP_capturecc:   return "capturecc";
         case AM_VM_OP_iftrue:      return "iftrue";

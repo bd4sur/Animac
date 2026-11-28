@@ -91,6 +91,10 @@ extern "C" {
 #define AM_VM_OP_set_slot                 (65)
 #define AM_VM_OP_call_slot                (66)
 #define AM_VM_OP_tailcall_slot            (67)
+// 动态调用：操作数为实参个数 argc。栈布局 [target, arg1..argN]（argN 在栈顶），
+// VM 把 target 从实参下方取出后调用，避免 η 变换临时 λ。
+#define AM_VM_OP_call_dyn                 (68)
+#define AM_VM_OP_tailcall_dyn             (69)
 
 
 // 全局内置变量

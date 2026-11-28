@@ -68,7 +68,7 @@ symbol是以其字面为ID的，相同拼写的symbol，无论在哪个上下文
 
 - 闭包帧（2026-10 起，设计见 doc/todo/closure_frame.md）：闭包不再"复制亲闭包的全部绑定"，而是按编译期算出的**帧描述符**一次成型。
   - 新模块 `include/am_frame.h` / `src/am_frame.c`（层级：在 compiler 之上、process 之下）：描述符 `am_frame_desc_t` 记录一个 λ 的槽位布局——`slots[0..nbound)` 为约束变量槽、`slots[nbound..)` 为自由变量槽（`src` 指向词法父帧中的槽号）；帧表 `am_frame_table_t` 按 λ 入口 iaddr 索引。
-  - 编译期：`compile_lambda`/`compile_complex_application` 记录 λ 代码区间；`am_frame_analysis`（在 `am_compile` 内、label_resolution 之后调用）按 ilcode 收集 BOUND/REF、做**自由变量传递闭包**（`FV(λ) = (REF\BOUND) ∪ ⋃子λ的FV\BOUND`）、分配槽位，并把可静态定位的访问改写为槽位指令。
+  - 编译期：`compile_lambda` 记录真实 λ 代码区间；`am_frame_analysis`（在 `am_compile` 内、label_resolution 之后调用）按 ilcode 收集 BOUND/REF、做**自由变量传递闭包**（`FV(λ) = (REF\BOUND) ∪ ⋃子λ的FV\BOUND`）、分配槽位，并把可静态定位的访问改写为槽位指令。复杂调用的 η 临时 λ 已由 `call_dyn` 取代，不再生成临时 λ 区间。
   - 运行期：`am_process_make_closure_desc` 按描述符建帧（BOUND 槽预置为未定义、FREE 槽从父帧按 `src` 拉取并逐槽校验，失败则退回沿链通用解析）；`load_slot/store_slot/set_slot/call_slot/tailcall_slot`（opcode 63–67，操作数 `(slot<<2)|flags`）为变量访问快路径。
   - 必须维护的不变量：① 同一闭包内每个 varid **至多一个**绑定项（`am_closure_init_bound_var` 遇到同名自由绑定就地升级为约束绑定）；② 未赋值的槽位**不带** `AM_BINDING_DEFINED` 位，且所有查找（`am_closure_find_binding`）都把这种槽视作不存在——这是"读取未定义变量穿透到外层"语义的落点；③ 有描述符的 λ **必须**按描述符建帧（`frame_len > 0`），否则槽位寻址会错位，因此 `make_closure_and_inherit` 不做"描述符失败就退化成旧布局"的兜底；④ `fork` 必须连带复制帧表（`am_frame_table_copy`），`System.eval` 必须 `am_frame_table_shift/merge` 并把描述符里的 varid 一并重映射；
   - 只读判定与降级：自由变量槽只有在全模块从未被 `set!`/`capturecc` 触碰时才直读快照；`System.eval` 一旦编译出 `set!`/`capturecc` 就置 `proc->closure_fast = false`（此后自由变量快照不再直读），保证语义正确优先于性能。
@@ -76,12 +76,16 @@ symbol是以其字面为ID的，相同拼写的symbol，无论在哪个上下文
   - 回归基准：`test/closure_sem.scm`（闭包语义 21 项，已纳入 testall.sh）与 `test/closure_perf.scm`（sky3 类成本结构基准，手工运行）。
 
 - 栈平衡（单值栈纪律，2026-07 起，方案详见 doc/todo/stack_bal.md 之“方案A：编译期单值纪律”）：编译器保证**任何表达式求值结束后恰好在 opstack 上留下 1 个值，任何语句序列执行完后栈深恢复到序列开始时的水平**。实现要点（均在 src/am_compiler.c，VM 指令语义不变）：
-  - `begin`/lambda 体/`while` 体中，非末尾表达式的结果立即 `pop`；空 `begin`/空 lambda 体补 `push #undefined`；
+  - **VALUE/EFFECT 双模式（2026-11 起）**：值位置保证净 +1；语句位置（非末尾表达式、`define`/`set!`/`display`/循环体等）按净 0 编译，不再“先 push #undefined 再 pop”。纯字面量、`quote`/字符串/`lambda` 字面量在语句位置直接丢弃；变量 `load` 保留以维持未定义变量错误语义。
+  - **动态调用 `call_dyn`/`tailcall_dyn`（opcode 68/69）**：栈布局 `[target, arg1..argN]`（argN 在栈顶），操作数为实参个数 argc；VM 用 `memmove` 把 target 从实参下方取出后调用。`call_dyn` 净栈效应 `-argc`（target 也被消费），`tailcall_dyn` 不返回；取代 η 变换临时 λ。
+  - 编译期折叠 `(if <常量> ...)`、`(while <常量假> ...)`；删除跳到下一条实际保留指令的冗余 `goto`。**不得做静态不可达删除**：一等续体可恢复到任意捕获点，`call/cc` 下静态可达性不成立。
+  - `begin`/lambda 体/`while` 体中，非末尾表达式按 EFFECT 模式编译（净 0）；空 `begin`/空 lambda 体补 `push #undefined`；
   - 语句形式（`define`/`set!`/`display`/`newline`/`push`/`set_item!`/`while`/单臂 if 的假分支/无 else 且全部落空的 `cond`/空 `begin`）的值统一为 `#undefined`；
   - 语句型内建清单集中在 `compiler_statement_builtin_residue`（display/newline/list_push/set_item/read/write/fork），编译器在指令后补偿弹残留并 `push #undefined`（与 `AM_BUILTIN_OPCODE_MAP` 并列维护，勿散落各点）；
   - 编译期“零效应形式”（import/native/define-syntax/let-syntax/letrec-syntax/syntax-rules 与裸符号 break/continue）不产生值，由 `compiler_check_produces_value` 判定，语句边界不为它们发射 pop；
-  - 纪律的连锁性质：函数调用净效应恒为 -argc+1；尾递归在 opstack 上恒界；while 无逐迭代栈累积；静态栈深分析随之精确（`compiler_stack_effect` 按运行时实际效应维护，call 后继深度 = 调用点深度 - argc + 1）。
+  - 纪律的连锁性质：普通函数调用净效应恒为 -argc+1，`call_dyn` 为 -argc；尾递归在 opstack 上恒界；while 无逐迭代栈累积；静态栈深分析随之精确（`compiler_stack_effect` 按运行时实际效应维护，call 后继深度 = 调用点深度 - argc + 1，call_dyn 后继深度 = 调用点深度 - argc）。
   - native 函数须遵守 stack_bal.md §11 的栈平衡契约：正常返回路径恰好弹 N 压 1；语句型（如 clear_timeout、LLM.init/matmul、System.eval）压 `#undefined`；每次裸 pop 必查 `UINTPTR_MAX` 哨兵；终止型/异步型/进程替换型为登记例外。
+  - 注意：`System.eval` 的 `op_evalcleanup` 目前仍全堆扫描；减少单次 eval 指令数会增大周期 GC 之间的堆增长，可能放大该 O(n²) 扫描（见 `test_eval.scm` 实测）。后续应改为按 `[first_handle,last_handle]` 范围清理，或让 GC 触发考虑分配量。
 
 ## Amalgamation（单文件分发形态）
 

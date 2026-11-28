@@ -7381,3 +7381,111 @@ N=8000 总体约 **122×**；compile 约 **300×**，parse 约 **76×**。每翻
 - `am_heap_set` 只做已存在把柄的原地替换；不改变 map 的 length/墓碑/扩容策略。
 - `am_link` 跳过单模块重复分析的依据：单模块无 import 外部引用，且 `am_parse` 已完成尾位置分析。
 - 后续阶段方向：heap 稠密迭代、token 编译后释放、wstring 紧凑存储（8B/字符 → 4B/字符）、import 引用解析哈希索引、REPL 增量编译，以及生成代码层面的语句上下文/peephole/常量折叠。
+
+# 2026-11-28 中间代码生成优化（双模式 + call_dyn）
+
+> 目标：提升生成 IL 的效率（指令数、运行期派发/栈操作），不改变语言语义、栈纪律、帧描述符语义和模块磁盘格式。
+> 基线：阶段 2 提交 `628bf14`。本次改动：`include/am_ast.h`、`src/am_compiler.c`、`src/am_runtime.c`、`src/am_debug.c`。
+
+## 一、设计
+
+1. **VALUE / EFFECT 双模式代码生成**
+   - 语句位置（`define`/`set!`/`display`/循环体/非末尾表达式）按“净栈效应 0”编译；
+   - 值位置保持“恰好 +1”；
+   - 纯字面量、`quote`/字符串/`lambda` 字面量在语句位置直接丢弃；变量 `load` 保留（未定义变量仍须报错）。
+   - 新增 `compile_effect`、`compile_value_complete` 与 `drop` 参数，避免“先 push #undefined 再 pop”的往返。
+
+2. **动态调用指令**
+   - 新增 `AM_VM_OP_call_dyn` / `AM_VM_OP_tailcall_dyn`（opcode 68/69，追加在枚举末尾，磁盘格式兼容）；
+   - 栈布局 `[target, arg1..argN]`（argN 在栈顶），操作数为实参个数 argc；
+   - VM 用 `memmove` 把 target 从实参下方取出，参数保持原顺序后调用；
+   - 取代原 η 变换临时 λ：`((f x) y)` 不再生成临时 λ、store/load 串和 return。
+
+3. **常量折叠与清理**
+   - 编译期折叠 `(if <常量> ...)` 与 `(while <常量假> ...)`；
+   - 删除跳到“下一条实际保留指令”的冗余 `goto`，同步重映射标签与 λ 区间。
+   - **不删除静态不可达代码**：一等续体可恢复到任意捕获点，静态可达性分析在 `call/cc` 下不成立；初版实现曾导致 `test_dw_complex_eval_async` 失败，已收窄为控制流等价的 goto 清理。
+
+## 二、IL 规模（71 个 `test/*.scm`）
+
+| 指标 | 基线 | 本次 | 变化 |
+|---|---:|---:|---:|
+| IL 指令总数 | 52,173 | **49,915** | **−4.33%** |
+| 模块 dump 总字节 | 4,483,685 | 4,466,072 | −0.39% |
+| 71 用例编译总时间 | 0.0868s | 0.0867s | −0.12% |
+| 编译期 VM 用量总和 | 51.88MB | 51.74MB | −0.28% |
+
+代表性用例：
+
+| 用例 | IL 指令 | 变化 |
+|---|---:|---:|
+| `church_encoding.scm` | 1082 → 918 | **−15.2%** |
+| `brainfuck.scm` | 1977 → 1741 | **−11.9%** |
+| `test.scm` | 10306 → 9691 | −6.0% |
+| `linalg.scm` | 1838 → 1736 | −5.6% |
+| `llm.scm` | 4390 → 4155 | −5.4% |
+| `json.scm` | 2222 → 2149 | −3.3% |
+| `mlp.scm` | 2488 → 2412 | −3.1% |
+
+## 三、运行期实测（perf stat + /usr/bin/time）
+
+70 个有界用例（`test_fork.scm` 无限循环，排除）：
+
+| 指标 | 基线 | 本次 | 变化 |
+|---|---:|---:|---:|
+| 总 user time | 46.91s | 54.02s | +15.2% |
+| 排除 `test_eval.scm` | 34.64s | 34.25s | **−1.1%** |
+| 总 cycles | 233.63B | 269.39B | +15.3% |
+| 排除 `test_eval.scm` | 173.40B | 172.11B | **−0.7%** |
+| 总 instructions | 634.33B | 679.92B | +7.2% |
+| 排除 `test_eval.scm` | 500.32B | 500.78B | **+0.1%** |
+
+排除 `test_eval.scm` 后，69 个用例的 cycles/instructions 中位数比值均约 **0.996**；37/69 个用例 cycles 更快，50/69 个用例 instructions 更少。
+
+代表性运行期结果：
+
+| 用例 | cycles | user time | 峰值 RSS |
+|---|---:|---:|---:|
+| `test.scm` | −6.3% | 0.50 → 0.48s | 37.2 → 33.5MB（−10.1%） |
+| `test_table.scm` | −6.9% | 0.34 → 0.32s | +0.2% |
+| `llm.scm` | −2.5% | 18.06 → 17.75s | +0.05% |
+| `dpll.scm` | −1.6% | 1.52 → 1.48s | +1.2% |
+| `json.scm` | −1.1% | ~0.23s | +0.1% |
+| `mlp.scm` | ~0% | 11.99s | +1.8% |
+
+专项微基准：
+
+- 高阶复杂调用（20 万次 `((f i) 1)`）：cycles **−26%**，instructions **−21%**；
+- 语句密集循环（300 万次 if/set!）：cycles **−6%**，instructions **−9%**。
+
+## 四、唯一显著回归：`test_eval.scm`
+
+`test_eval.scm` 执行 10 万次 `System.eval`：
+
+- cycles 60.23B → **97.28B（+61.5%）**，user time 12.27 → **19.77s**；
+- perf 显示 `am_map_iter` 69%、`eval_unmark_static_cb` 9%；
+- 基线 50k 次 eval 时 `heap_used≈1.8MB`，本次约 `7.6MB`。
+
+原因：`op_evalcleanup` 每次 eval 都通过 `am_heap_iter` 扫描**整个 proc heap**（O(heap)）。本次单次 eval 指令数减少、单位时间片内完成的 eval 次数更多，周期 GC 之间的堆增长更大，导致全堆扫描放大为 O(n²) 反馈。降低 `AM_GC_PERIODIC_INTERVAL`（32→8）后 heap_used 回落到约 2MB、耗时显著下降，验证了该判断。
+
+建议后续修复：
+
+1. `op_evalcleanup` 只遍历 `[first_handle, last_handle]`，不做全堆扫描；
+2. 或让 GC 触发同时考虑分配量/堆增长；
+3. 修复后重跑同一套基准。
+
+## 五、空间与验证
+
+- 运行期平均峰值 RSS：12,093KB → 12,048KB（−0.38%）；排除 `test_eval.scm` 为 10,326 → 10,265KB（−0.60%）。
+- `testall.sh`：16 组 PASS 汇总全部 `FAIL: 0`；
+- `testall_errors.sh`：`COMPILE-ERROR PASS: 20 FAIL: 0`；
+- `testall_amalg.sh`：通过；
+- `-DAM_CLOSURE_VERIFY` 全部 46 个主回归用例：无不一致、无 abort、无段错误；
+- `make -j4` / `make main_amalg`：无警告。
+
+## 六、约束
+
+- 新 opcode 追加在 67 之后，模块磁盘格式中既有 opcode 编号不变；
+- 新指令栈效应：`call_dyn` 净 `-argc`（target 也被消费），`tailcall_dyn` 不返回；
+- `AM_FRAME_FLAG_TEMP` 仍保留用于兼容历史形态，但当前编译器不再生成 η 临时 λ；
+- 语句位置的 `write` 等残留参数仍按 `compiler_statement_builtin_residue` 弹出，只是不再补 `#undefined`。

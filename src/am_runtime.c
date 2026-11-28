@@ -1088,6 +1088,35 @@ static int32_t op_tailcall(am_runtime_t *rt, am_process_t *proc, am_value_t oper
 }
 
 
+// 动态调用：栈布局 [target, arg1..argN]（argN 在栈顶）。
+// 把 target 从实参下方取出，参数保持原顺序留在栈上，然后按普通 call/tailcall 目标调用。
+static int32_t op_call_dyn(am_runtime_t *rt, am_process_t *proc, am_value_t operand,
+                           am_iaddr_t return_target) {
+    if (!am_value_is_uint(operand)) return -1;
+    size_t argc = (size_t)am_value_to_uint(operand);
+
+    size_t used = (size_t)(proc->opstack_top - proc->opstack);
+    if (used < argc + 1) {
+        am_runtime_error(rt, L"[Runtime] call_dyn: 操作数栈不足\n");
+        return -1;
+    }
+
+    am_value_t *base = proc->opstack_top - (argc + 1);
+    am_value_t target = base[0];
+    if (argc > 0) {
+        memmove(base, base + 1, argc * sizeof(am_value_t));
+    }
+    proc->opstack_top--;
+
+    return op_call_target(rt, proc, target, return_target);
+}
+
+
+static int32_t op_tailcall_dyn(am_runtime_t *rt, am_process_t *proc, am_value_t operand) {
+    return op_call_dyn(rt, proc, operand, SIZE_MAX);
+}
+
+
 static int32_t op_callnative(am_runtime_t *rt, am_process_t *proc, am_value_t operand) {
     (void)rt;
     if (!proc || !proc->var_vocab) return -1;
@@ -3161,6 +3190,8 @@ int32_t am_runtime_op_dispatch(am_runtime_t *rt, am_process_t *proc, uint32_t op
         case AM_VM_OP_call:        return op_call(rt, proc, operand);
         case AM_VM_OP_callnative:  return op_callnative(rt, proc, operand);
         case AM_VM_OP_tailcall:    return op_tailcall(rt, proc, operand);
+        case AM_VM_OP_call_dyn:    return op_call_dyn(rt, proc, operand, proc->PC + 1);
+        case AM_VM_OP_tailcall_dyn:return op_call_dyn(rt, proc, operand, SIZE_MAX);
         case AM_VM_OP_return:      return op_return(rt, proc, operand);
         case AM_VM_OP_capturecc:   return op_capturecc(rt, proc, operand);
         case AM_VM_OP_iftrue:      return op_iftrue(rt, proc, operand);
