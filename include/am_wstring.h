@@ -141,6 +141,11 @@ am_strindex_t *am_strindex_load(am_allocator_t *alloc, uint8_t *buffer, size_t o
 // 返回值为实际匹配条目数量；若不存在则返回 0；若出错则返回 SIZE_MAX。
 size_t am_strindex_get_all(am_allocator_t *alloc, am_strindex_t *obj, wchar_t *str, am_value_t *values, size_t n_values);
 
+// 按已知 hash 查询，避免对同一字符串重复计算哈希（编译期字符串驻留使用）。
+// values 为 NULL 或 n_values 为 0 时仅计数；返回匹配数量，出错返回 SIZE_MAX。
+size_t am_strindex_get_all_by_hash(am_allocator_t *alloc, am_strindex_t *obj, uint32_t hash,
+                                   am_value_t *values, size_t n_values);
+
 // 插入新键值对。对输入的字符串计算hash，插入(key=hash,handle)时，直接根据hash找到对应的桶，如果被占用，则往后寻找第一个空桶插入。
 // 当负载因子（含墓碑）超过 75% 时自动扩容。
 // 返回新的对象指针；失败返回 NULL。调用者必须使用返回的指针替换原有指针。

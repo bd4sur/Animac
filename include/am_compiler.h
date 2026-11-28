@@ -31,7 +31,9 @@ typedef struct am_compiler_ctx_t {
                               // 用途：peephole 删除指令时不得删除跳转目标，否则跳转会落空
     size_t label_counter; // 用于生成标签枚举值的计数器
     am_map_t *value_label_mapping; // Map<am_value_t(any), am_value_t(label)> 从任何类型的索引TPV到标签TPV的映射
-    am_map_t *label_iaddr_mapping; // Map<am_value_t(label), am_value_t(iaddr)> 从label值到iaddr值的映射
+    // label -> iaddr 直接数组索引：label id 由 label_counter 连续生成，比通用 map 更快
+    am_iaddr_t *label_iaddr;
+    size_t label_iaddr_capacity;
     am_list_t *while_tag_stack; // while块的标签跟踪栈：用于处理break/continue
     size_t unique_id_counter; // 用于生成唯一枚举值的计数器
     // 【P1】λ 代码区间记录：掌握编译期就知道的每一个 λ 的指令区间（帧分析的输入）
@@ -43,6 +45,11 @@ typedef struct am_compiler_ctx_t {
     am_iaddr_t ret;    // 程序执行完毕后跳转返回的目标iaddr；为0时则使用halt结束
     am_handle_t top_lambda_handle; // 顶层lambda节点把柄缓存：编译期只解析一次，避免每个lambda都做全堆扫描
     am_map_t *tailcall_set;        // 尾调用节点把柄集合（惰性构建）：把am_list_find线性查找改为O(1)哈希查找
+    // 每 varid 的编译期分类缓存：builtin 下标（-1 表示非内建）与 native 标记。
+    // 长度在 am_compile_all 入口一次性建立；编译期新增的临时 varid 走字符串回退路径。
+    int16_t *var_builtin_idx;
+    uint8_t *var_is_native;
+    size_t var_cache_len;
 } am_compiler_ctx_t;
 
 

@@ -7285,3 +7285,99 @@ N=8000 总体约 **122×**；compile 约 **300×**，parse 约 **76×**。每翻
 - `am_lexer` 容量接口变更属于源码级 API 变更，已同步仓库内唯一调用点。
 - 单值栈纪律、`call/cc`、`dynamic-wind`、帧描述符槽位语义、`System.eval` 的 shift/merge 均未改变。
 - 阶段 2 方向：每 varid 内建/native 分类缓存、label 数组化、`am_heap_set/alloc/free` 单次查找与稠密迭代、token 结构瘦身/编译后释放、栈深分析临时栈缩减、wstring 紧凑存储、`am_ast_merge` 与 import 引用解析优化、REPL 增量编译。
+
+# 2026-11-28 编译前端性能优化专项（阶段 2）
+
+> 前置：阶段 0 = `83acab9`，阶段 1 = `83dcd34`。
+> 目标：在阶段 1 已消除超线性热点的基础上，处理 P1 常数因子与编译期峰值内存。
+> 范围仍为 C 实现；不改变语言语义、IL 语义、帧描述符语义和模块磁盘格式。
+
+## 一、阶段 2 实施内容
+
+| 项 | 实现 |
+|---|---|
+| 1. 每 varid 分类缓存 | `am_compiler_ctx_t` 增加 `var_builtin_idx` / `var_is_native`；`am_compile_all` 入口一次性建立。内建 opcode/arity、`call/cc`/`dynamic-wind` 判定、native 判定不再反复做 37 次 `wcscmp`、拆前缀和词典查找 |
+| 2. label 数组化 | `label_iaddr_mapping`（通用 map）改为按 label id 直接索引的 `label_iaddr[]`；`locate/parse` 为 O(1) 数组访问 |
+| 3. heap 写入优化 | `am_heap_set` 从 `contains + find_slot + set_stable` 三次查找改为一次定位原地写；新增 `am_heap_alloc_with_value`，AST 节点/scope 创建从“插 NULL 再 set”改为一次插入初值 |
+| 4. token 结构瘦身 | `am_token_t` 移除未使用的 `am_object_t base`，56B → **40B**（−29%） |
+| 5. 栈深分析临时栈缩减 | DFS 栈由固定 `icount*4` 改为“小 IL 一次分配、大 IL 上限 4096 帧 + 按需增长”；`stamp` 由 `uint64_t` 改 `uint32_t`；压栈改用宏，避免每帧函数调用开销 |
+| 6. 字符串驻留单次哈希 | 新增 `am_strindex_get_all_by_hash`；`am_ast_make_wstring_node` 从 4 次哈希降为 1 次，插入改用已有的 `am_strindex_set_raw` |
+| 7. 单模块跳过重复分析 | `am_link` 在 `module_counter == 1` 时不再重跑尾位置分析和 import 外部引用解析（`am_parse` 已完成） |
+| 8. `var_top` 去重集合化 | `am_ast_merge` 用 `am_map` 集合替代 `O(V²)` 的逐项线性比较 |
+
+未纳入本轮（属于更大的架构项，留待后续）：heap 稠密迭代、token 编译后释放、wstring 紧凑存储、import 引用解析哈希索引、REPL 增量编译。
+
+## 二、性能实测
+
+环境：x86-64，gcc 13.3；基准程序 `-O2`。合成用例 `big_defs` 为 N 个“定义 + λ + 调用”。
+
+| 用例 | 阶段 1 | 阶段 2 | 变化 |
+|---|---:|---:|---:|
+| `big_defs_8000` total | 81.9ms | **72.4ms** | −11.6% |
+| 其中 parse | 61.5ms | 56.4ms | −8.3% |
+| 其中 link | 3.1ms | **0.5ms** | −84% |
+| 其中 compile | 17.3ms | 15.6ms | −9.8% |
+| `big_builtin` total | 282.6ms | **245.2ms** | −13.2% |
+| 其中 link | 27.1ms | **4.5ms** | −83% |
+
+真实用例：
+
+| 文件 | 阶段 1 | 阶段 2 |
+|---|---:|---:|
+| `json.scm` | 2.2ms | **2.0ms** |
+| `dpll.scm` | 1.6ms | **1.3ms** |
+| `linalg.scm` | 2.6ms | **2.3ms** |
+| `mlp.scm` | 4.0ms | **3.7ms** |
+| `syntax_torture.scm` | 0.9ms | **0.7–0.8ms** |
+| `llm.scm` | 29.5ms | **26.8ms** |
+| `llm_model.scm` | 11.9ms | **8.7ms**（哈希复用） |
+
+小用例的亚毫秒级耗时存在测量噪声；重复测量后阶段 2 不劣于阶段 1。
+
+## 三、内存实测
+
+测量方式同阶段 0/1：固定 512MB 内存池，统计 `am_allocator_pool_vm_used()`（compile 结束后）与采样峰值（含临时缓冲）。
+
+持久占用（MB）：
+
+| 用例 | 阶段 1 | 阶段 2 | 变化 |
+|---|---:|---:|---:|
+| `big_defs_8000` | 35.83 | **31.64** | −11.7% |
+| `big_builtin` | 118.18 | **101.41** | −14.2% |
+| `llm_model` | 17.56 | **17.29** | −1.5% |
+| `llm.scm` | 12.82 | **12.82** | 持平 |
+
+峰值占用（MB）：
+
+| 用例 | 阶段 1 | 阶段 2 | 变化 |
+|---|---:|---:|---:|
+| `big_defs_8000` | 44.59 | **38.78** | −13.0% |
+| `big_builtin` | 147.52 | **107.76** | −27.0% |
+| `llm_model` | 17.55 | **17.29** | −1.5% |
+| `llm.scm` | 30.48 | **30.22** | −0.9% |
+
+主要来源：
+
+- token 56B → 40B：`big_builtin` 省约 **14.4MB**；
+- DFS 栈动态化：`big_builtin` 峰值再省约 **25.6MB**；
+- 每 varid 分类缓存约 3B/var（32k 词条约 96KB），远小于其消除的字符串比较开销；
+- label 数组替代通用 map，label 数量大时同时降低内存与查找成本。
+
+## 四、回归与验证
+
+1. 构建：`make -j4` 通过，无警告；`make main_amalg` 通过，**0 warning**。
+2. IL 一致性：`test/*.scm` 全部文件与阶段 1 对比，`ilcode_length` / `opstack_depth` 完全一致；`AM_FRAME_TRACE` 的 `[frame-rewrite]` 各计数逐用例一致。
+3. `bash testall.sh`：通过，16 组 PASS 汇总全部 `FAIL: 0`。
+4. `bash testall_errors.sh`：`COMPILE-ERROR PASS: 20 FAIL: 0`。
+5. `bash testall_amalg.sh`：通过。
+6. `-DAM_CLOSURE_VERIFY` 独立二进制跑全部 46 个主回归用例：无 `closure-verify` 不一致、无 abort、无段错误。
+7. 模块转储/加载、大字符串、全 `{` 边界、`test_eval.scm` 多次 eval 路径继续通过。
+8. “压栈函数调用”曾在阶段 2 中间版本造成小用例 compile 慢约 0.5ms；改成宏内联 + 仅在栈满时调用 grow 后消除。
+
+## 五、约束与后续
+
+- `am_token_t` 不是 heap 对象、不参与模块转储；移除 `base` 无磁盘格式影响。
+- `am_heap_alloc_with_value` 失败时不接管 `value` 所有权，调用方仍需按原规则释放。
+- `am_heap_set` 只做已存在把柄的原地替换；不改变 map 的 length/墓碑/扩容策略。
+- `am_link` 跳过单模块重复分析的依据：单模块无 import 外部引用，且 `am_parse` 已完成尾位置分析。
+- 后续阶段方向：heap 稠密迭代、token 编译后释放、wstring 紧凑存储（8B/字符 → 4B/字符）、import 引用解析哈希索引、REPL 增量编译，以及生成代码层面的语句上下文/peephole/常量折叠。

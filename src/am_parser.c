@@ -1348,14 +1348,9 @@ static int32_t arn_create_scopes(parser_ctx_t *ctx, arn_lambda_collect_t *lambda
         am_scope_t *scope = am_scope_create(ast->alloc, parent_scope, parent_lambda, lambda_handle, 16);
         if (!scope) return -1;
 
-        am_handle_t scope_handle = am_heap_alloc_handle(ast->alloc, ast->alloc, ast->nodes);
+        am_handle_t scope_handle = am_heap_alloc_with_value(ast->alloc, ast->alloc, ast->nodes,
+                                                             am_make_value_of_ptr((am_object_t *)scope));
         if (scope_handle == AM_HANDLE_NULL) {
-            am_scope_destroy(ast->alloc, scope);
-            return -1;
-        }
-
-        if (am_heap_set(ast->alloc, ast->alloc, ast->nodes, scope_handle,
-                        am_make_value_of_ptr((am_object_t *)scope)) != 0) {
             am_scope_destroy(ast->alloc, scope);
             return -1;
         }

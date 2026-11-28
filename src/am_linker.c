@@ -665,16 +665,20 @@ am_ast_t *am_link(am_ast_t *main_ast, wchar_t *base_dir,
         am_free(ctx->alloc, sorted);
     }
 
-    // 模块合并会改变 AST 结构，需要重新进行整体的尾位置分析
-    if (am_parser_tail_call_analysis(global_ast) != 0) {
-        linker_ctx_destroy(ctx);
-        return NULL;
-    }
+    // 单模块时 am_parse 已完成尾位置分析，且不存在 import 外部引用；
+    // 只有真正合并过模块才需要重跑这两趟整体分析。
+    if (ctx->module_counter > 1) {
+        // 模块合并会改变 AST 结构，需要重新进行整体的尾位置分析
+        if (am_parser_tail_call_analysis(global_ast) != 0) {
+            linker_ctx_destroy(ctx);
+            return NULL;
+        }
 
-    // 对合并后的AST执行外部引用解析
-    if (am_linker_import_ref_resolution(global_ast, base_dir) != 0) {
-        linker_ctx_destroy(ctx);
-        return NULL;
+        // 对合并后的AST执行外部引用解析
+        if (am_linker_import_ref_resolution(global_ast, base_dir) != 0) {
+            linker_ctx_destroy(ctx);
+            return NULL;
+        }
     }
 
     // AST 解析得到的所有对象都是静态（永生）对象

@@ -197,13 +197,9 @@ static int macro_register_lambda_scope(am_macro_expand_ctx_t *ctx, am_handle_t l
     am_scope_t *scope = am_scope_create(ctx->ast->alloc, parent_scope_h, parent_lambda, lambda_h, 16);
     if (!scope) return -1;
 
-    am_handle_t scope_h = am_heap_alloc_handle(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes);
+    am_handle_t scope_h = am_heap_alloc_with_value(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes,
+                                                    am_make_value_of_ptr((am_object_t *)scope));
     if (scope_h == AM_HANDLE_NULL) {
-        am_scope_destroy(ctx->ast->alloc, scope);
-        return -1;
-    }
-    if (am_heap_set(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, scope_h,
-                    am_make_value_of_ptr((am_object_t *)scope)) != 0) {
         am_scope_destroy(ctx->ast->alloc, scope);
         return -1;
     }

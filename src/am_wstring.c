@@ -512,6 +512,14 @@ size_t am_strindex_get_all(am_allocator_t *alloc, am_strindex_t *obj, wchar_t *s
     return am_strindex_collect_values(obj, hash, values, n_values);
 }
 
+
+size_t am_strindex_get_all_by_hash(am_allocator_t *alloc, am_strindex_t *obj, uint32_t hash,
+                                   am_value_t *values, size_t n_values) {
+    (void)alloc;
+    if (!obj) return SIZE_MAX;
+    return am_strindex_collect_values(obj, hash, values, n_values);
+}
+
 // 插入新键值对。对输入的字符串计算hash，插入(key=hash,handle)时，直接根据hash找到对应的桶，如果被占用，则往后寻找第一个空桶插入。
 // 当负载因子（含墓碑）超过 75% 时自动扩容。
 // 返回新的对象指针；失败返回 NULL。调用者必须使用返回的指针替换原有指针。

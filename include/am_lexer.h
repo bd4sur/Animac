@@ -31,8 +31,8 @@ extern "C" {
 #define AM_TOKEN_TYPE_UNEXPECTED (99)  // 意料之外的token
 
 typedef struct am_token_t {
-    am_object_t base;
-
+    // 说明：token 不是 am_object_t，不进入 heap，也不参与模块转储。
+    //       原实现含一个未使用的 am_object_t base（16B），已移除以缩小 token 数组。
     size_t  index;   // token首字符在code中的偏移
     size_t  length;  // token长度(字符数)
     int32_t type;    // token类型

@@ -490,28 +490,50 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
         }
     }
 
-    // var_top 迁移：将 importee 的顶级变量 varid 映射后追加到 importer，去重
+    // var_top 迁移：将 importee 的顶级变量 varid 映射后追加到 importer，去重。
+    // 用集合替代原来的 O(V²) 逐个线性比较；集合只在本次迁移内使用。
     if (importee->var_top) {
+        am_map_t *top_set = am_map_create(importer->alloc, 32);
+        if (!top_set) return -1;
+
+        size_t importer_top_len = importer->var_top ? importer->var_top->length : 0;
+        for (size_t i = 0; i < importer_top_len; i++) {
+            am_value_t v = am_list_get(importer->alloc, importer->var_top, i);
+            if (!am_value_is_varid(v)) continue;
+            am_map_t *m = am_map_set(importer->alloc, top_set, v,
+                                      am_make_value_of_boolean(1));
+            if (!m) {
+                am_map_destroy(importer->alloc, top_set);
+                return -1;
+            }
+            top_set = m;
+        }
+
         for (size_t i = 0; i < importee->var_top->length; i++) {
             am_value_t vv = am_list_get(importee->alloc, importee->var_top, i);
             if (!am_value_is_varid(vv)) continue;
             am_value_t mapped = am_map_get(importer->alloc, varid_merge_mapping, vv);
             if (!am_value_is_varid(mapped)) continue;
 
-            // 检查 importer->var_top 中是否已存在相同 varid
-            int duplicate = 0;
-            for (size_t j = 0; j < importer->var_top->length; j++) {
-                if (am_value_equal(am_list_get(importer->alloc, importer->var_top, j), mapped)) {
-                    duplicate = 1;
-                    break;
-                }
-            }
-            if (duplicate) continue;
+            if (am_map_contains(importer->alloc, top_set, mapped) == 0) continue;
 
             am_list_t *lst = am_list_push(importer->alloc, importer->var_top, mapped);
-            if (!lst) return -1;
+            if (!lst) {
+                am_map_destroy(importer->alloc, top_set);
+                return -1;
+            }
             importer->var_top = lst;
+
+            am_map_t *m = am_map_set(importer->alloc, top_set, mapped,
+                                      am_make_value_of_boolean(1));
+            if (!m) {
+                am_map_destroy(importer->alloc, top_set);
+                return -1;
+            }
+            top_set = m;
         }
+
+        am_map_destroy(importer->alloc, top_set);
     }
 
     // 预先收集 importee->nodes 中所有节点，便于多遍扫描
@@ -1065,36 +1087,35 @@ am_value_t am_ast_get_node(am_ast_t *ast, am_handle_t handle) {
 am_handle_t am_ast_make_lambda_node(am_ast_t *ast, am_handle_t parent) {
     if (!ast || !ast->nodes) return AM_HANDLE_NULL;
 
-    am_handle_t handle = am_heap_alloc_handle(ast->alloc, ast->alloc, ast->nodes);
-    if (handle == AM_HANDLE_NULL) return AM_HANDLE_NULL;
-
     am_list_t *lambda = am_list_create(ast->alloc, 4, AM_LIST_TYPE_LAMBDA, parent);
-    if (!lambda) {
-        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
-        return AM_HANDLE_NULL;
-    }
+    if (!lambda) return AM_HANDLE_NULL;
 
     // Lambda表结构：children[0] = 'lambda, children[1] = 参数数量(uint)
-    lambda = am_list_push(ast->alloc, lambda, AM_VALUE_KW_lambda);
-    if (!lambda) {
-        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
-        return AM_HANDLE_NULL;
-    }
-    lambda = am_list_push(ast->alloc, lambda, am_make_value_of_uint(0));
-    if (!lambda) {
-        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
-        return AM_HANDLE_NULL;
-    }
-
-    if (am_heap_set(ast->alloc, ast->alloc, ast->nodes, handle, am_make_value_of_ptr((am_object_t *)lambda)) != 0) {
+    am_list_t *next = am_list_push(ast->alloc, lambda, AM_VALUE_KW_lambda);
+    if (!next) {
         am_list_destroy(ast->alloc, lambda);
-        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
+        return AM_HANDLE_NULL;
+    }
+    lambda = next;
+
+    next = am_list_push(ast->alloc, lambda, am_make_value_of_uint(0));
+    if (!next) {
+        am_list_destroy(ast->alloc, lambda);
+        return AM_HANDLE_NULL;
+    }
+    lambda = next;
+
+    // 一次插入把柄与初值，省去 alloc_handle + heap_set 的第二次 map 查找。
+    am_handle_t handle = am_heap_alloc_with_value(ast->alloc, ast->alloc, ast->nodes,
+                                                   am_make_value_of_ptr((am_object_t *)lambda));
+    if (handle == AM_HANDLE_NULL) {
+        am_list_destroy(ast->alloc, lambda);
         return AM_HANDLE_NULL;
     }
 
     am_list_t *lst = am_list_push(ast->alloc, ast->lambda_handles, am_make_value_of_handle(handle));
     if (!lst) {
-        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
+        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle); // 同时释放 lambda
         return AM_HANDLE_NULL;
     }
     ast->lambda_handles = lst;
@@ -1112,18 +1133,13 @@ am_handle_t am_ast_make_slist_node(am_ast_t *ast, am_handle_t parent, int32_t ty
         return AM_HANDLE_NULL;
     }
 
-    am_handle_t handle = am_heap_alloc_handle(ast->alloc, ast->alloc, ast->nodes);
-    if (handle == AM_HANDLE_NULL) return AM_HANDLE_NULL;
-
     am_list_t *lst = am_list_create(ast->alloc, 4, type, parent);
-    if (!lst) {
-        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
-        return AM_HANDLE_NULL;
-    }
+    if (!lst) return AM_HANDLE_NULL;
 
-    if (am_heap_set(ast->alloc, ast->alloc, ast->nodes, handle, am_make_value_of_ptr((am_object_t *)lst)) != 0) {
+    am_handle_t handle = am_heap_alloc_with_value(ast->alloc, ast->alloc, ast->nodes,
+                                                   am_make_value_of_ptr((am_object_t *)lst));
+    if (handle == AM_HANDLE_NULL) {
         am_list_destroy(ast->alloc, lst);
-        am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
         return AM_HANDLE_NULL;
     }
 
@@ -1174,7 +1190,7 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
     uint32_t hash = am_strindex_hash_string(text);
 
     // 在 strindex 中查找候选 handle
-    size_t n_candidates = am_strindex_get_all(ast->alloc, ast->strindex, text, NULL, 0);
+    size_t n_candidates = am_strindex_get_all_by_hash(ast->alloc, ast->strindex, hash, NULL, 0);
     if (n_candidates > 0) {
         if (n_candidates == SIZE_MAX || n_candidates > SIZE_MAX / sizeof(am_value_t)) {
             free(text);
@@ -1185,7 +1201,8 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
             free(text);
             return AM_HANDLE_NULL;
         }
-        size_t got = am_strindex_get_all(ast->alloc, ast->strindex, text, candidates, n_candidates);
+        size_t got = am_strindex_get_all_by_hash(ast->alloc, ast->strindex, hash,
+                                                  candidates, n_candidates);
 
         for (size_t i = 0; i < got; i++) {
             am_handle_t cand_h = am_value_to_handle(candidates[i]);
@@ -1240,7 +1257,8 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
     }
 
     // 登记到 strindex。注意 strindex_set 可能扩容并改变指针。
-    am_strindex_t *new_si = am_strindex_set(ast->alloc, ast->strindex, text, am_make_value_of_handle(handle));
+    am_strindex_t *new_si = am_strindex_set_raw(ast->alloc, ast->strindex, hash,
+                                                 am_make_value_of_handle(handle));
     if (new_si) {
         ast->strindex = new_si;
     }

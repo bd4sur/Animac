@@ -114,21 +114,79 @@ static int32_t compiler_is_tailcall(am_compiler_ctx_t *ctx, am_handle_t handle) 
 }
 
 
+// 建立每 varid 的 builtin 下标 / native 标记缓存。
+// 说明：字符串查内建名是 37 次 wcscmp、native 判定还要拆前缀查词典；
+//       这些分类在编译期间对同一 varid 是不变的，因此只在入口做一次。
+static void compiler_build_var_cache(am_compiler_ctx_t *ctx) {
+    if (!ctx || !ctx->ast || !ctx->ast->var_vocab) return;
+
+    size_t n = ctx->ast->var_vocab->length;
+    if (n == 0) return;
+
+    int16_t *builtin = (int16_t *)am_malloc(ctx->ast->alloc, n * sizeof(int16_t));
+    uint8_t *is_native = (uint8_t *)am_malloc(ctx->ast->alloc, n * sizeof(uint8_t));
+    if (!builtin || !is_native) {
+        if (builtin) am_free(ctx->ast->alloc, builtin);
+        if (is_native) am_free(ctx->ast->alloc, is_native);
+        return; // 缓存失败：全部走字符串回退路径
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        wchar_t *name = am_vocab_get(ctx->ast->alloc, ctx->ast->var_vocab, &i);
+        size_t bi = name ? am_ast_find_builtin_var_index(name) : SIZE_MAX;
+        builtin[i] = (bi == SIZE_MAX) ? (int16_t)-1 : (int16_t)bi;
+
+        int native = 0;
+        am_value_t tv = (ctx->ast->var_type && i < ctx->ast->var_type->length)
+                            ? am_list_get(ctx->ast->alloc, ctx->ast->var_type, i)
+                            : AM_VALUE_UNDEFINED;
+        if (am_value_is_uint(tv) && am_value_to_uint(tv) == AM_VAR_TYPE_NATIVE_REF) {
+            native = 1;
+        }
+        if (!native && ctx->ast->natives &&
+            am_map_contains(ctx->ast->alloc, ctx->ast->natives, am_make_value_of_varid(i)) == 0) {
+            native = 1; // native 库名本身（如 Math）
+        }
+        if (!native && name && wcschr(name, L'.') &&
+            am_ast_check_native_ref(ctx->ast, (am_varid_t)i) == 0) {
+            native = 1; // 兼容未被类型标记的 dotted native ref
+        }
+        is_native[i] = (uint8_t)(native ? 1 : 0);
+    }
+
+    ctx->var_builtin_idx = builtin;
+    ctx->var_is_native = is_native;
+    ctx->var_cache_len = n;
+}
+
+
 static int32_t compiler_is_native_ref(am_compiler_ctx_t *ctx, am_value_t v) {
     if (!am_value_is_varid(v)) return -1;
-    return am_ast_check_native_ref(ctx->ast, am_value_to_varid(v));
+    am_varid_t varid = am_value_to_varid(v);
+    if (ctx && ctx->var_cache_len && (size_t)varid < ctx->var_cache_len) {
+        return ctx->var_is_native[varid] ? 0 : -1;
+    }
+    return am_ast_check_native_ref(ctx->ast, varid);
+}
+
+
+// 返回 varid 对应的 builtin 下标；非内建或缓存未命中返回 -1。
+static int32_t compiler_builtin_index_for_varid(am_compiler_ctx_t *ctx, am_varid_t varid) {
+    if (!ctx || !ctx->ast || !ctx->ast->var_vocab) return -1;
+    if (ctx->var_builtin_idx && (size_t)varid < ctx->var_cache_len) {
+        return ctx->var_builtin_idx[varid];
+    }
+    wchar_t *name = am_vocab_get(ctx->ast->alloc, ctx->ast->var_vocab, &varid);
+    if (!name) return -1;
+    size_t idx = am_ast_find_builtin_var_index(name);
+    if (idx == SIZE_MAX) return -1;
+    return (int32_t)idx;
 }
 
 
 static int32_t compiler_builtin_opcode_for_varid(am_compiler_ctx_t *ctx, am_varid_t varid) {
-    if (!ctx || !ctx->ast || !ctx->ast->var_vocab) return -1;
-    wchar_t *name = am_vocab_get(ctx->ast->alloc, ctx->ast->var_vocab, &varid);
-    if (!name) return -1;
-
-    // 通过 AM_GLOBAL_BUILTIN_VAR 查找 builtin 下标，再通过 AM_BUILTIN_OPCODE_MAP 取得 opcode。
-    // 这样 compiler 与 parser 对 builtin 的认知保持一致。
-    size_t idx = am_ast_find_builtin_var_index(name);
-    if (idx == SIZE_MAX) return -1;
+    int32_t idx = compiler_builtin_index_for_varid(ctx, varid);
+    if (idx < 0) return -1;
     return AM_BUILTIN_OPCODE_MAP[idx];
 }
 
@@ -139,11 +197,8 @@ static int32_t compiler_builtin_opcode_for_varid(am_compiler_ctx_t *ctx, am_vari
 // 被 ARN 换名的同名形参（如 (lambda (+) ...)）带模块/作用域前缀，不会误判。
 // 实现说明：返回非负数为固定元数；返回-1 表示不是内建变量（元数不受本表约束）。
 static int32_t compiler_builtin_arity_for_varid(am_compiler_ctx_t *ctx, am_varid_t varid) {
-    if (!ctx || !ctx->ast || !ctx->ast->var_vocab) return -1;
-    wchar_t *name = am_vocab_get(ctx->ast->alloc, ctx->ast->var_vocab, &varid);
-    if (!name) return -1;
-    size_t idx = am_ast_find_builtin_var_index(name);
-    if (idx == SIZE_MAX) return -1;
+    int32_t idx = compiler_builtin_index_for_varid(ctx, varid);
+    if (idx < 0) return -1;
     return AM_BUILTIN_ARITY_MAP[idx];
 }
 
@@ -177,14 +232,6 @@ static int32_t compiler_is_break_continue(am_value_t v, int *is_break) {
         return 0;
     }
     return -1;
-}
-
-
-static int32_t compiler_varid_name_equals(am_compiler_ctx_t *ctx, am_varid_t varid, const wchar_t *name) {
-    if (!ctx || !ctx->ast || !ctx->ast->var_vocab) return -1;
-    wchar_t *vname = am_vocab_get(ctx->ast->alloc, ctx->ast->var_vocab, &varid);
-    if (!vname) return -1;
-    return wcscmp(vname, name) == 0 ? 0 : -1;
 }
 
 
@@ -389,13 +436,37 @@ static am_value_t am_compiler_make_label(am_compiler_ctx_t *ctx, am_value_t inde
 }
 
 
+// 确保 label_iaddr 数组容量至少为 need（新增槽位初始化为 SIZE_MAX，表示尚未定位）。
+static int32_t compiler_ensure_label_iaddr_capacity(am_compiler_ctx_t *ctx, size_t need) {
+    if (!ctx) return -1;
+    if (ctx->label_iaddr_capacity >= need) return 0;
+
+    size_t new_cap = ctx->label_iaddr_capacity ? ctx->label_iaddr_capacity : 16;
+    while (new_cap < need) new_cap *= 2;
+
+    am_iaddr_t *p = (am_iaddr_t *)am_realloc(ctx->ast->alloc, ctx->label_iaddr,
+                                              new_cap * sizeof(am_iaddr_t));
+    if (!p) return -1;
+    ctx->label_iaddr = p;
+    for (size_t i = ctx->label_iaddr_capacity; i < new_cap; i++) {
+        ctx->label_iaddr[i] = SIZE_MAX;
+    }
+    ctx->label_iaddr_capacity = new_cap;
+    return 0;
+}
+
+
 // 功能说明：标签定位——为标签指定iaddr。
-// 实现说明：标签的功能是指代指令序列中的位置。定位指的是将某个标签TPV与已知的iaddr（过去和当前的iaddr，不可能预知未来的iaddr）进行绑定，将标签->iaddr的映射关系，登记到label_iaddr_mapping中。编译过程中，标签的构造和定位，未必是同时发生的，但必须遵守先构造后定位的原则。成功返回0，失败返回-1。
+// 实现说明：标签 id 由 label_counter 连续生成，因此 label -> iaddr 直接用数组索引，
+//           避免每次定位/解析都做一次通用哈希查找。成功返回0，失败返回-1。
 static int32_t am_compiler_locate_label(am_compiler_ctx_t *ctx, am_value_t index_value, am_iaddr_t iaddr) {
-    if (!ctx || !ctx->value_label_mapping || !ctx->label_iaddr_mapping) return -1;
+    if (!ctx || !ctx->value_label_mapping) return -1;
 
     am_value_t label = am_map_get(ctx->ast->alloc, ctx->value_label_mapping, index_value);
     if (!am_value_is_label(label)) return -1;
+
+    am_label_t label_id = am_value_to_label(label);
+    if (compiler_ensure_label_iaddr_capacity(ctx, (size_t)label_id + 1) != 0) return -1;
 
     // 记录该位置是跳转目标（peephole 不得删除跳转目标处的指令）
     // 注意：locate_label 的 iaddr 指向“即将发射的下一条指令”，即刚过去的 icount，
@@ -403,22 +474,18 @@ static int32_t am_compiler_locate_label(am_compiler_ctx_t *ctx, am_value_t index
     if (compiler_ensure_ilcode_capacity(ctx, iaddr + 1) != 0) return -1;
     ctx->ilcode_posflags[iaddr] |= AM_ILCODE_POSFLAG_TARGET;
 
-    am_map_t *new_map = am_map_set(ctx->ast->alloc, ctx->label_iaddr_mapping,
-                                    label, am_make_value_of_iaddr(iaddr));
-    if (!new_map) return -1;
-    ctx->label_iaddr_mapping = new_map;
+    ctx->label_iaddr[label_id] = iaddr;
     return 0;
 }
 
 
-// 功能说明：标签解析——通过标签TPV，获取对应的iaddr。
-// 实现说明：在AST全部编译完成后，编译器收集到全部的label及其与iaddr的映射关系，此时即可通过label_iaddr_mapping，将所有的label解析并成绝对的iaddr。成功返回iaddr，失败返回SIZE_MAX。
+// 功能说明：标签解析——通过标签TPV，获取对应的iaddr。成功返回iaddr，失败返回SIZE_MAX。
 static am_iaddr_t am_compiler_parse_label_to_iaddr(am_compiler_ctx_t *ctx, am_value_t label) {
-    if (!ctx || !ctx->label_iaddr_mapping || !am_value_is_label(label)) return SIZE_MAX;
+    if (!ctx || !ctx->label_iaddr || !am_value_is_label(label)) return SIZE_MAX;
 
-    am_value_t iaddr_val = am_map_get(ctx->ast->alloc, ctx->label_iaddr_mapping, label);
-    if (!am_value_is_iaddr(iaddr_val)) return SIZE_MAX;
-    return am_value_to_iaddr(iaddr_val);
+    size_t label_id = (size_t)am_value_to_label(label);
+    if (label_id >= ctx->label_iaddr_capacity) return SIZE_MAX;
+    return ctx->label_iaddr[label_id];
 }
 
 
@@ -737,16 +804,17 @@ static int32_t compile_application(am_compiler_ctx_t *ctx, am_handle_t handle) {
             // 必须在编译实参与生成代码之前拒绝——VM 指令不会自检元数，只会静默污染操作数栈。
             if (compiler_check_builtin_arity(ctx, first_varid, node->length - 1) != 0) return -1;
 
-            // 特殊Builtin：call/cc
-            if (compiler_varid_name_equals(ctx, first_varid, L"call/cc") == 0) {
+            // 特殊Builtin：call/cc（下标 34）与 dynamic-wind（下标 36）。
+            // 使用编译期 varid 分类缓存，避免每次应用都做字符串比较。
+            int32_t builtin_idx = compiler_builtin_index_for_varid(ctx, first_varid);
+            if (builtin_idx == 34) {
                 return compile_callcc(ctx, handle);
             }
-            // 特殊Builtin：dynamic-wind
-            if (compiler_varid_name_equals(ctx, first_varid, L"dynamic-wind") == 0) {
+            if (builtin_idx == 36) {
                 return compile_dynamicwind(ctx, handle);
             }
 
-            builtin_opcode = compiler_builtin_opcode_for_varid(ctx, first_varid);
+            builtin_opcode = (builtin_idx >= 0) ? AM_BUILTIN_OPCODE_MAP[builtin_idx] : -1;
         }
 
         // 处理参数列表
@@ -1416,27 +1484,41 @@ typedef struct {
 } compiler_depth_frame_t;
 
 
-// 使用显式栈的迭代 DFS，避免循环体净压栈导致 C 调用栈溢出。
-// 说明：best_depth/stamp/stack 由调用方一次性分配并复用；每个入口用不同的 generation
-//       标记访问状态，不再对每个入口清零整个 best_depth 数组。
-static void compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, size_t init_depth,
-                                   size_t *best_depth, size_t *global_max,
-                                   compiler_depth_frame_t *stack, size_t stack_capacity,
-                                   uint64_t *stamp, uint64_t gen) {
-    if (!ctx || entry >= ctx->icount) return;
+// 显式 DFS 栈：按需增长。相比固定 icount*4，避免为小控制流预留几十 MB。
+static int32_t compiler_depth_grow(am_compiler_ctx_t *ctx, compiler_depth_frame_t **stack,
+                                   size_t *capacity) {
+    size_t new_cap = *capacity ? *capacity * 2 : 64;
+    if (new_cap <= *capacity) return -1;
+    compiler_depth_frame_t *p = (compiler_depth_frame_t *)am_realloc(
+        ctx->ast->alloc, *stack, new_cap * sizeof(compiler_depth_frame_t));
+    if (!p) return -1;
+    *stack = p;
+    *capacity = new_cap;
+    return 0;
+}
+
+
+static int32_t compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, size_t init_depth,
+                                      size_t *best_depth, size_t *global_max,
+                                      compiler_depth_frame_t **pstack, size_t *pstack_capacity,
+                                      uint32_t *stamp, uint32_t gen) {
+    if (!ctx || entry >= ctx->icount) return 0;
 
     size_t stack_top = 0;
-    stack[stack_top].iaddr = entry;
-    stack[stack_top].depth = init_depth;
+    if (*pstack_capacity == 0 && compiler_depth_grow(ctx, pstack, pstack_capacity) != 0) {
+        return -1;
+    }
+    (*pstack)[stack_top].iaddr = entry;
+    (*pstack)[stack_top].depth = init_depth;
     stack_top++;
 
     while (stack_top > 0) {
-        compiler_depth_frame_t frame = stack[--stack_top];
+        compiler_depth_frame_t frame = (*pstack)[--stack_top];
         am_iaddr_t iaddr = frame.iaddr;
         size_t depth = frame.depth;
 
         if (iaddr >= ctx->icount) continue;
-        if (stamp[iaddr] == gen && best_depth[iaddr] != SIZE_MAX && depth <= best_depth[iaddr]) continue;
+        if (stamp[iaddr] == gen && depth <= best_depth[iaddr]) continue;
         // 防止循环体净压栈导致无限展开：深度超过指令数时停止跟随该路径
         if (depth > ctx->icount + 16) continue;
 
@@ -1455,13 +1537,14 @@ static void compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, size
             next_depth = (depth >= abs_effect) ? depth - abs_effect : 0;
         }
 
-        // 辅助宏：将后继状态压栈
+        // 辅助宏：将后继状态压栈；仅在栈满时扩容，失败则向上返回 -1。
         #define DEPTH_PUSH(addr, d) do { \
-            if (stack_top < stack_capacity) { \
-                stack[stack_top].iaddr = (addr); \
-                stack[stack_top].depth = (d); \
-                stack_top++; \
+            if (stack_top >= *pstack_capacity) { \
+                if (compiler_depth_grow(ctx, pstack, pstack_capacity) != 0) return -1; \
             } \
+            (*pstack)[stack_top].iaddr = (addr); \
+            (*pstack)[stack_top].depth = (d); \
+            stack_top++; \
         } while (0)
 
         switch (op) {
@@ -1518,6 +1601,8 @@ static void compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, size
 
         #undef DEPTH_PUSH
     }
+
+    return 0;
 }
 
 
@@ -1596,16 +1681,23 @@ size_t am_compiler_opstack_depth_analysis(am_compiler_ctx_t *ctx) {
     am_free(ctx->ast->alloc, seen);
 
     if (ctx->icount > SIZE_MAX / sizeof(size_t) ||
-        ctx->icount > SIZE_MAX / 4 / sizeof(compiler_depth_frame_t)) {
+        ctx->icount > SIZE_MAX / sizeof(uint32_t)) {
         am_free(ctx->ast->alloc, entries);
         return SIZE_MAX;
     }
 
     size_t *best_depth = (size_t *)am_malloc(ctx->ast->alloc, ctx->icount * sizeof(size_t));
-    uint64_t *stamp = (uint64_t *)am_calloc(ctx->ast->alloc, ctx->icount * sizeof(uint64_t));
+    uint32_t *stamp = (uint32_t *)am_calloc(ctx->ast->alloc, ctx->icount * sizeof(uint32_t));
+
+    // 初始 DFS 栈：小程序仍按 icount*4 一次分配到位（与阶段 1 行为一致，避免 realloc 抖动）；
+    // 大 IL 上限 4096 帧（64KB），之后按需增长，避免固定 icount*4 的几十 MB 峰值。
+    size_t stack_capacity = (ctx->icount > 1024) ? 4096 : ctx->icount * 4;
+    if (stack_capacity < 64) stack_capacity = 64;
     compiler_depth_frame_t *stack = (compiler_depth_frame_t *)am_malloc(
-        ctx->ast->alloc, ctx->icount * 4 * sizeof(compiler_depth_frame_t));
-    if (!best_depth || !stamp || !stack) {
+        ctx->ast->alloc, stack_capacity * sizeof(compiler_depth_frame_t));
+    if (!stack) stack_capacity = 0; // 失败则退回按需增长
+
+    if (!best_depth || !stamp) {
         am_free(ctx->ast->alloc, best_depth);
         am_free(ctx->ast->alloc, stamp);
         am_free(ctx->ast->alloc, stack);
@@ -1614,9 +1706,21 @@ size_t am_compiler_opstack_depth_analysis(am_compiler_ctx_t *ctx) {
     }
 
     for (size_t i = 0; i < entry_count; i++) {
-        compiler_depth_search(ctx, entries[i].iaddr, entries[i].init_depth,
-                              best_depth, &global_max,
-                              stack, ctx->icount * 4, stamp, (uint64_t)i + 1);
+        uint32_t gen = (uint32_t)(i + 1);
+        if (gen == 0) {
+            // generation 回绕（理论上的超大程序）：清空 stamp 后重新开始。
+            memset(stamp, 0, ctx->icount * sizeof(uint32_t));
+            gen = 1;
+        }
+        if (compiler_depth_search(ctx, entries[i].iaddr, entries[i].init_depth,
+                                  best_depth, &global_max,
+                                  &stack, &stack_capacity, stamp, gen) != 0) {
+            am_free(ctx->ast->alloc, stack);
+            am_free(ctx->ast->alloc, stamp);
+            am_free(ctx->ast->alloc, best_depth);
+            am_free(ctx->ast->alloc, entries);
+            return SIZE_MAX;
+        }
     }
 
     am_free(ctx->ast->alloc, stack);
@@ -1644,6 +1748,9 @@ int32_t am_compile_all(am_compiler_ctx_t *ctx) {
 
     // 缓存顶层 λ 把柄，供 compile_lambda 判定 AM_FRAME_FLAG_TOP 使用。
     ctx->top_lambda_handle = top_lambda;
+
+    // 建立每 varid 的 builtin/native 分类缓存（失败则全部走字符串回退路径）。
+    compiler_build_var_cache(ctx);
 
     if (emit_instruction(ctx, AM_VM_OP_call,
                         am_compiler_make_label(ctx, am_make_value_of_handle(top_lambda))) != 0) {
@@ -1769,14 +1876,18 @@ am_compiler_ctx_t *am_compiler_ctx_create(am_ast_t *ast) {
     ctx->current_lambda_region = SIZE_MAX;
     ctx->top_lambda_handle = AM_HANDLE_NULL;
     ctx->tailcall_set = NULL;
+    ctx->var_builtin_idx = NULL;
+    ctx->var_is_native = NULL;
+    ctx->var_cache_len = 0;
+    ctx->label_iaddr = NULL;
+    ctx->label_iaddr_capacity = 0;
 
     ctx->value_label_mapping = am_map_create(ast->alloc, 64);
-    ctx->label_iaddr_mapping = am_map_create(ast->alloc, 64);
     ctx->while_tag_stack = am_list_create(ast->alloc, 16, AM_LIST_TYPE_DEFAULT, AM_HANDLE_NULL);
     ctx->offset = 0;
     ctx->ret = 0;
 
-    if (!ctx->value_label_mapping || !ctx->label_iaddr_mapping || !ctx->while_tag_stack) {
+    if (!ctx->value_label_mapping || !ctx->while_tag_stack) {
         am_compiler_ctx_destroy(ctx);
         return NULL;
     }
@@ -1795,8 +1906,10 @@ void am_compiler_ctx_destroy(am_compiler_ctx_t *ctx) {
     if (ctx->ilcode_posflags) am_free(alloc, ctx->ilcode_posflags);
     if (ctx->lambda_regions) am_free(alloc, ctx->lambda_regions);
     if (ctx->value_label_mapping) am_map_destroy(alloc, ctx->value_label_mapping);
-    if (ctx->label_iaddr_mapping) am_map_destroy(alloc, ctx->label_iaddr_mapping);
+    if (ctx->label_iaddr) am_free(alloc, ctx->label_iaddr);
     if (ctx->while_tag_stack) am_list_destroy(alloc, ctx->while_tag_stack);
     if (ctx->tailcall_set) am_map_destroy(alloc, ctx->tailcall_set);
+    if (ctx->var_builtin_idx) am_free(alloc, ctx->var_builtin_idx);
+    if (ctx->var_is_native) am_free(alloc, ctx->var_is_native);
     am_free(alloc, ctx);
 }

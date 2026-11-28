@@ -562,7 +562,8 @@ int32_t am_heap_has_handle(am_allocator_t *container_alloc, am_allocator_t *obj_
 }
 
 
-am_handle_t am_heap_alloc_handle(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap) {
+am_handle_t am_heap_alloc_with_value(am_allocator_t *container_alloc, am_allocator_t *obj_alloc,
+                                      am_heap_t *heap, am_value_t value) {
     (void)obj_alloc;
     if (!heap || !heap->table) return AM_HANDLE_NULL;
 
@@ -570,12 +571,17 @@ am_handle_t am_heap_alloc_handle(am_allocator_t *container_alloc, am_allocator_t
     g_heap_handle_counter = heap->handle_counter;
     am_value_t handle_val = am_make_value_of_handle(handle);
 
-    am_map_t *new_table = am_map_set(container_alloc, heap->table, handle_val, AM_VALUE_NULL);
+    am_map_t *new_table = am_map_set(container_alloc, heap->table, handle_val, value);
     if (!new_table) return AM_HANDLE_NULL;
     heap->table = new_table;
     heap->capacity = new_table->capacity;
 
     return handle;
+}
+
+
+am_handle_t am_heap_alloc_handle(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap) {
+    return am_heap_alloc_with_value(container_alloc, obj_alloc, heap, AM_VALUE_NULL);
 }
 
 
@@ -643,41 +649,23 @@ am_value_t am_heap_get(am_allocator_t *container_alloc, am_allocator_t *obj_allo
 
 
 int32_t am_heap_set(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, am_handle_t handle, am_value_t value) {
+    (void)container_alloc;
     if (!heap || !heap->table) return -1;
 
+    // 把柄必须遵循先申请后使用的原则：先定位槽位，不存在则拒绝。
+    // 把柄已存在时只需原地替换 value，不需要 contains + find + set_stable 三次查找。
     am_value_t handle_val = am_make_value_of_handle(handle);
-    // 把柄必须遵循先申请后使用的原则，不允许直接创建把柄
-    if (am_map_contains(container_alloc, heap->table, handle_val) < 0) {
-        return -1;
-    }
-
-    // 取出旧指针值并清空槽位，避免 map 接口用 container_alloc 释放对象
-    //（堆中对象由 obj_alloc 分配，所有权语义与 container_alloc 不同，
-    //  因此必须先取出旧指针，再交给 am_map_set_stable 替换，最后由 obj_alloc 释放）。
-    am_value_t old_ptr = AM_VALUE_NULL;
     size_t idx;
-    if (am_heap_find_slot(heap->table, handle_val, &idx) >= 0) {
-        am_value_t old = heap->table->slots[idx].value;
-        if (am_value_is_ptr(old)) {
-            old_ptr = old;
-            heap->table->slots[idx].value = AM_VALUE_NULL;
-        }
-    }
-
-    // 把柄已存在，仅做 value 替换，无需扩容；使用 am_map_set_stable 保证指针稳定。
-    if (am_map_set_stable(container_alloc, heap->table, handle_val, value) != 0) {
-        // 设置失败，恢复旧指针值，不释放对象
-        if (am_value_is_ptr(old_ptr)) {
-            size_t idx2;
-            if (am_heap_find_slot(heap->table, handle_val, &idx2) >= 0) {
-                heap->table->slots[idx2].value = old_ptr;
-            }
-        }
+    if (am_heap_find_slot(heap->table, handle_val, &idx) < 0) {
         return -1;
     }
 
-    if (am_value_is_ptr(old_ptr)) {
-        am_free(obj_alloc, am_value_to_ptr(old_ptr));
+    am_value_t old = heap->table->slots[idx].value;
+    heap->table->slots[idx].value = value;
+
+    // 旧值若为对象指针，由 obj_alloc 释放（容器 alloc 与对象 alloc 语义不同）。
+    if (am_value_is_ptr(old) && old != value) {
+        am_free(obj_alloc, am_value_to_ptr(old));
     }
     return 0;
 }

@@ -74,6 +74,11 @@ int32_t am_heap_has_handle(am_allocator_t *container_alloc, am_allocator_t *obj_
 
 am_handle_t am_heap_alloc_handle(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap);
 
+// 分配把柄并直接写入初值：等价于 alloc_handle 后立刻 set，但只做一次 map 插入。
+// 注意：失败时不会释放 value；调用者仍需按原有所有权规则处理。
+am_handle_t am_heap_alloc_with_value(am_allocator_t *container_alloc, am_allocator_t *obj_alloc,
+                                      am_heap_t *heap, am_value_t value);
+
 // 不仅删除entry，还要穿透free对应的堆对象（被GC调用）。
 // 释放成功返回 0；handle 不存在或 heap/table 为空返回 -1。
 int32_t am_heap_free_handle(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, am_handle_t handle);
