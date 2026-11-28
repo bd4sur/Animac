@@ -73,9 +73,17 @@ static inline int is_num_char(wchar_t c) {
 
 /* ===== 主Lexer函数 ===== */
 
+// token 缓冲容量不足的负面返回值：调用方扩容后从源码起点重试。
+// 注意：它必须与普通词法错误（-1）区分。
+#define AM_LEXER_ERR_CAPACITY (-2)
+
 // 对 code 进行词法分析，结果写入 tokens 数组。
-// 返回 token 数量；出错返回 -1。
-int32_t am_lexer(wchar_t *code, am_token_t *tokens);
+// token_capacity 为 tokens 数组可容纳的 token 数；容量不足时返回 AM_LEXER_ERR_CAPACITY，
+// 调用方应扩容 tokens 后重新调用（词法器会从源码起点重新扫描）。
+// 返回 token 数量；普通词法错误返回 -1。
+// 说明：旧二参数接口无法得知 tokens 容量，而 '{' 一个字符会产生两个 token（LB + 虚拟 begin），
+//       存在越界写风险；因此改为显式传入容量。
+int32_t am_lexer(wchar_t *code, am_token_t *tokens, size_t token_capacity);
 
 // 安全获取 token 文本（处理虚拟 token）。
 // 注意：返回指向静态缓冲区的指针，非线程安全。

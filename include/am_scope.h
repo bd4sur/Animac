@@ -24,6 +24,8 @@ typedef struct am_scope_binding_t {
 } am_scope_binding_t;
 
 // 环境帧（支持扩容）
+struct am_scope_index_t;
+
 typedef struct am_scope_t {
     am_object_t base;
 
@@ -32,6 +34,7 @@ typedef struct am_scope_t {
     am_handle_t current_lambda_handle;
     size_t capacity;
     size_t length;
+    struct am_scope_index_t *index; // 变量绑定索引：小表为 NULL 时线性查找，大表用开放寻址
     am_scope_binding_t bindings[]; // 柔性数组，按顺序逐个插入
 } am_scope_t;
 

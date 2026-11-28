@@ -908,12 +908,17 @@ size_t am_build_symbol_vocabulary(am_ast_t *ast) {
         // if (t->index == SIZE_MAX) continue; // 跳过虚拟token
 
         if (t->type == AM_TOKEN_TYPE_KEYWORD) {
-            wchar_t *text = am_token_text_dup(t, ast->code);
-            if (!text) return 0;
-            size_t kw_idx = keyword_index(text);
-            free(text);
-            if (kw_idx != SIZE_MAX) {
-                t->id = kw_idx;
+            // 词法器在 FLUSH 中已把关键字在 AM_KEYWORDS 中的下标写入 t->id
+            // （虚拟的 begin token 同样如此），正常情况下无需再取文本比较。
+            // 这里仅对 t->id 缺失的异常输入做兜底，避免外部构造的 token 破坏解析。
+            if (t->id == SIZE_MAX) {
+                wchar_t *text = am_token_text_dup(t, ast->code);
+                if (!text) return 0;
+                size_t kw_idx = keyword_index(text);
+                free(text);
+                if (kw_idx != SIZE_MAX) {
+                    t->id = kw_idx;
+                }
             }
         }
         else if (t->type == AM_TOKEN_TYPE_SYMBOL) {
@@ -1056,7 +1061,7 @@ am_handle_t am_ast_make_lambda_node(am_ast_t *ast, am_handle_t parent) {
     am_handle_t handle = am_heap_alloc_handle(ast->alloc, ast->alloc, ast->nodes);
     if (handle == AM_HANDLE_NULL) return AM_HANDLE_NULL;
 
-    am_list_t *lambda = am_list_create(ast->alloc, 32, AM_LIST_TYPE_LAMBDA, parent);
+    am_list_t *lambda = am_list_create(ast->alloc, 4, AM_LIST_TYPE_LAMBDA, parent);
     if (!lambda) {
         am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
         return AM_HANDLE_NULL;
@@ -1103,7 +1108,7 @@ am_handle_t am_ast_make_slist_node(am_ast_t *ast, am_handle_t parent, int32_t ty
     am_handle_t handle = am_heap_alloc_handle(ast->alloc, ast->alloc, ast->nodes);
     if (handle == AM_HANDLE_NULL) return AM_HANDLE_NULL;
 
-    am_list_t *lst = am_list_create(ast->alloc, 32, type, parent);
+    am_list_t *lst = am_list_create(ast->alloc, 4, type, parent);
     if (!lst) {
         am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
         return AM_HANDLE_NULL;

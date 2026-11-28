@@ -85,10 +85,32 @@ static am_uint_t compiler_lambda_param_count(am_list_t *lambda) {
 
 
 static int32_t compiler_is_tailcall(am_compiler_ctx_t *ctx, am_handle_t handle) {
-    if (!ctx || !ctx->ast || !ctx->ast->tailcall_handles) return -1;
-    size_t idx = am_list_find(ctx->ast->alloc, ctx->ast->tailcall_handles,
-                               am_make_value_of_handle(handle), 0);
-    return (idx != SIZE_MAX) ? 0 : -1;
+    if (!ctx || !ctx->ast) return -1;
+
+    // 惰性构建"尾调用节点把柄集合"：只在第一次查询时扫描一次 tailcall_handles，
+    // 之后每个 application 的尾调用判定都是 O(1) 哈希查找，避免 O(应用数 × 尾调用数) 的线性扫描。
+    if (!ctx->tailcall_set) {
+        am_map_t *set = am_map_create(ctx->ast->alloc, 32);
+        if (!set) return -1;
+
+        if (ctx->ast->tailcall_handles) {
+            for (size_t i = 0; i < ctx->ast->tailcall_handles->length; i++) {
+                am_value_t hv = am_list_get(ctx->ast->alloc, ctx->ast->tailcall_handles, i);
+                if (!am_value_is_handle(hv)) continue;
+                am_map_t *new_set = am_map_set(ctx->ast->alloc, set, hv,
+                                               am_make_value_of_boolean(1));
+                if (!new_set) {
+                    am_map_destroy(ctx->ast->alloc, set);
+                    return -1;
+                }
+                set = new_set;
+            }
+        }
+        ctx->tailcall_set = set;
+    }
+
+    return am_map_contains(ctx->ast->alloc, ctx->tailcall_set,
+                            am_make_value_of_handle(handle)) == 0 ? 0 : -1;
 }
 
 
@@ -771,7 +793,8 @@ static int32_t compile_lambda(am_compiler_ctx_t *ctx, am_handle_t handle) {
 
     // 登记 λ 代码区间（帧分析用）
     uint32_t region_flags = 0;
-    am_handle_t top_hd = am_ast_get_top_lambda_node_handle(ctx->ast);
+    // 顶层 λ 把柄已在 am_compile_all 入口解析并缓存，此处不再做全堆扫描。
+    am_handle_t top_hd = ctx->top_lambda_handle;
     if (top_hd != AM_HANDLE_NULL && top_hd == handle) region_flags |= AM_FRAME_FLAG_TOP;
     size_t region = compiler_region_begin(ctx, handle, (uint32_t)compiler_lambda_param_count(node),
                                           region_flags);
@@ -1599,6 +1622,9 @@ int32_t am_compile_all(am_compiler_ctx_t *ctx) {
     }
     if (top_lambda == AM_HANDLE_NULL) return -1;
 
+    // 缓存顶层 λ 把柄，供 compile_lambda 判定 AM_FRAME_FLAG_TOP 使用。
+    ctx->top_lambda_handle = top_lambda;
+
     if (emit_instruction(ctx, AM_VM_OP_call,
                         am_compiler_make_label(ctx, am_make_value_of_handle(top_lambda))) != 0) {
         return -1;
@@ -1721,6 +1747,8 @@ am_compiler_ctx_t *am_compiler_ctx_create(am_ast_t *ast) {
     ctx->lambda_region_count = 0;
     ctx->lambda_region_capacity = 0;
     ctx->current_lambda_region = SIZE_MAX;
+    ctx->top_lambda_handle = AM_HANDLE_NULL;
+    ctx->tailcall_set = NULL;
 
     ctx->value_label_mapping = am_map_create(ast->alloc, 64);
     ctx->label_iaddr_mapping = am_map_create(ast->alloc, 64);
@@ -1749,5 +1777,6 @@ void am_compiler_ctx_destroy(am_compiler_ctx_t *ctx) {
     if (ctx->value_label_mapping) am_map_destroy(alloc, ctx->value_label_mapping);
     if (ctx->label_iaddr_mapping) am_map_destroy(alloc, ctx->label_iaddr_mapping);
     if (ctx->while_tag_stack) am_list_destroy(alloc, ctx->while_tag_stack);
+    if (ctx->tailcall_set) am_map_destroy(alloc, ctx->tailcall_set);
     am_free(alloc, ctx);
 }

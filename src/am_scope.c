@@ -8,6 +8,126 @@
 
 
 // ===============================================================================
+// 变量绑定索引（大表优化）
+// 说明：小规模 scope 保持原来的线性查找；长度达到阈值后才建立开放寻址索引，
+//       避免为大量小作用域引入额外的内存分配开销。
+// ===============================================================================
+
+#define AM_SCOPE_INDEX_THRESHOLD (16)
+#define AM_SCOPE_INDEX_EMPTY     (SIZE_MAX)
+
+typedef struct am_scope_index_t {
+    size_t      cap;   // 物理槽位数（2 的幂）
+    size_t      length;
+    am_varid_t *slots; // 槽位：AM_SCOPE_INDEX_EMPTY 表示空
+} am_scope_index_t;
+
+static size_t am_scope_index_hash(am_varid_t v) {
+    uint64_t x = (uint64_t)v + 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return (size_t)(x ^ (x >> 31));
+}
+
+static am_scope_index_t *am_scope_index_create(am_allocator_t *alloc, size_t expected) {
+    if (expected > (SIZE_MAX / 2)) return NULL;
+
+    am_scope_index_t *idx = (am_scope_index_t *)am_malloc(alloc, sizeof(am_scope_index_t));
+    if (!idx) return NULL;
+
+    size_t cap = 16;
+    while (cap < expected * 2) cap <<= 1;
+
+    idx->slots = (am_varid_t *)am_malloc(alloc, cap * sizeof(am_varid_t));
+    if (!idx->slots) {
+        am_free(alloc, idx);
+        return NULL;
+    }
+    memset(idx->slots, 0xFF, cap * sizeof(am_varid_t)); // 全部置为 AM_SCOPE_INDEX_EMPTY
+    idx->cap = cap;
+    idx->length = 0;
+    return idx;
+}
+
+static void am_scope_index_destroy(am_allocator_t *alloc, am_scope_index_t *idx) {
+    if (!idx) return;
+    if (idx->slots) am_free(alloc, idx->slots);
+    am_free(alloc, idx);
+}
+
+static int32_t am_scope_index_rehash(am_allocator_t *alloc, am_scope_index_t *idx) {
+    size_t new_cap = idx->cap * 2;
+    am_varid_t *new_slots = (am_varid_t *)am_malloc(alloc, new_cap * sizeof(am_varid_t));
+    if (!new_slots) return -1;
+    memset(new_slots, 0xFF, new_cap * sizeof(am_varid_t));
+
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < idx->cap; i++) {
+        am_varid_t v = idx->slots[i];
+        if (v == AM_SCOPE_INDEX_EMPTY) continue;
+        size_t pos = am_scope_index_hash(v) & mask;
+        while (new_slots[pos] != AM_SCOPE_INDEX_EMPTY) pos = (pos + 1) & mask;
+        new_slots[pos] = v;
+    }
+
+    am_free(alloc, idx->slots);
+    idx->slots = new_slots;
+    idx->cap = new_cap;
+    return 0;
+}
+
+// 插入变量。返回 0 表示新插入，1 表示已存在，-1 表示内存分配失败（索引保持原状）。
+static int32_t am_scope_index_put(am_allocator_t *alloc, am_scope_index_t *idx, am_varid_t v) {
+    if (!idx || v == AM_SCOPE_INDEX_EMPTY) return -1;
+
+    if ((idx->length + 1) * 4 > idx->cap * 3) {
+        if (am_scope_index_rehash(alloc, idx) != 0) return -1;
+    }
+
+    size_t mask = idx->cap - 1;
+    size_t pos = am_scope_index_hash(v) & mask;
+    while (idx->slots[pos] != AM_SCOPE_INDEX_EMPTY) {
+        if (idx->slots[pos] == v) return 1;
+        pos = (pos + 1) & mask;
+    }
+    idx->slots[pos] = v;
+    idx->length++;
+    return 0;
+}
+
+static int32_t am_scope_index_contains(am_scope_index_t *idx, am_varid_t v) {
+    if (!idx || v == AM_SCOPE_INDEX_EMPTY) return -1;
+
+    size_t mask = idx->cap - 1;
+    size_t pos = am_scope_index_hash(v) & mask;
+    while (idx->slots[pos] != AM_SCOPE_INDEX_EMPTY) {
+        if (idx->slots[pos] == v) return 0;
+        pos = (pos + 1) & mask;
+    }
+    return -1;
+}
+
+// 为已有 binding 建立索引。失败时保持 index == NULL（退回线性查找，不影响正确性）。
+static int32_t am_scope_build_index(am_allocator_t *alloc, am_scope_t *scope) {
+    if (!scope || scope->index) return 0;
+    if (scope->length < AM_SCOPE_INDEX_THRESHOLD) return 0;
+
+    am_scope_index_t *idx = am_scope_index_create(alloc, scope->length);
+    if (!idx) return -1;
+
+    for (size_t i = 0; i < scope->length; i++) {
+        if (am_scope_index_put(alloc, idx, scope->bindings[i].varid) < 0) {
+            am_scope_index_destroy(alloc, idx);
+            return -1;
+        }
+    }
+
+    scope->index = idx;
+    return 0;
+}
+
+
+// ===============================================================================
 // 内部辅助函数
 // ===============================================================================
 
@@ -24,6 +144,7 @@ static am_scope_t *am_scope_resize(am_allocator_t *alloc, am_scope_t *scope, siz
     new_scope->current_lambda_handle = scope->current_lambda_handle;
     new_scope->capacity = new_capacity;
     new_scope->length = scope->length;
+    new_scope->index = scope->index; // 索引对象独立分配，随 scope 迁移
 
     if (scope->length > 0) {
         memcpy(new_scope->bindings, scope->bindings, scope->length * sizeof(am_scope_binding_t));
@@ -60,6 +181,7 @@ am_scope_t *am_scope_create(am_allocator_t *alloc, am_handle_t parent_scope_hand
     scope->current_lambda_handle = current_lambda_handle;
     scope->capacity = capacity;
     scope->length = 0;
+    scope->index = NULL;
 
     return scope;
 }
@@ -71,6 +193,7 @@ am_scope_t *am_scope_create(am_allocator_t *alloc, am_handle_t parent_scope_hand
 
 int32_t am_scope_destroy(am_allocator_t *alloc, am_scope_t *scope) {
     if (!scope) return 0;
+    am_scope_index_destroy(alloc, scope->index);
     am_free(alloc, scope);
     return 0;
 }
@@ -91,6 +214,8 @@ am_scope_t *am_scope_copy(am_allocator_t *alloc, am_scope_t *scope) {
     if (scope->length > 0) {
         memcpy(copy->bindings, scope->bindings, scope->length * sizeof(am_scope_binding_t));
     }
+    // 索引是纯加速结构，重建失败时保持 NULL、退回线性查找即可。
+    (void)am_scope_build_index(alloc, copy);
     return copy;
 }
 
@@ -114,6 +239,7 @@ uint8_t *am_scope_dump(am_allocator_t *alloc, am_scope_t *scope, size_t *size) {
 int32_t am_scope_has_var(am_allocator_t *alloc, am_scope_t *scope, am_varid_t variable) {
     (void)alloc;
     if (!scope) return -1;
+    if (scope->index) return am_scope_index_contains(scope->index, variable);
     for (size_t i = 0; i < scope->length; i++) {
         if (scope->bindings[i].varid == variable) return 0;
     }
@@ -125,12 +251,25 @@ am_scope_t *am_scope_add_var(am_allocator_t *alloc, am_scope_t *scope, am_varid_
     if (!scope) return NULL;
     if (am_scope_has_var(alloc, scope, variable) >= 0) return NULL;
 
+    // 长度达到阈值后建立索引；失败则保持线性查找，不影响正确性。
+    if (!scope->index && scope->length >= AM_SCOPE_INDEX_THRESHOLD) {
+        (void)am_scope_build_index(alloc, scope);
+    }
+
     scope = am_scope_grow_if_needed(alloc, scope);
     if (!scope) return NULL;
 
     scope->bindings[scope->length].varid = variable;
     scope->bindings[scope->length].value = value;
     scope->length++;
+
+    if (scope->index) {
+        if (am_scope_index_put(alloc, scope->index, variable) < 0) {
+            // 索引扩容失败：销毁索引，后续退回线性查找。
+            am_scope_index_destroy(alloc, scope->index);
+            scope->index = NULL;
+        }
+    }
 
     return scope;
 }

@@ -162,8 +162,8 @@ static void update_pos(wchar_t c, int32_t *line, int32_t *column) {
 // 主Lexer函数
 // ===============================================================================
 
-int32_t am_lexer(wchar_t *code, am_token_t *tokens) {
-    if(!code || !tokens) return -1;
+int32_t am_lexer(wchar_t *code, am_token_t *tokens, size_t token_capacity) {
+    if(!code || !tokens || token_capacity == 0) return -1;
 
     int32_t pos = 0, tok_cnt = 0;
     int32_t line = 1, col = 0;
@@ -171,6 +171,7 @@ int32_t am_lexer(wchar_t *code, am_token_t *tokens) {
 
 #define EMIT(t_type, t_len, t_idx, t_id)    \
     do {                                    \
+        if((size_t)tok_cnt >= token_capacity) return AM_LEXER_ERR_CAPACITY; \
         am_token_t *t = &tokens[tok_cnt++]; \
         t->index = (t_idx);                 \
         t->length = (t_len);                \
@@ -248,6 +249,8 @@ int32_t am_lexer(wchar_t *code, am_token_t *tokens) {
 
             // 2.2 { 特殊转换: { -> ( + begin (虚拟token)
             if(c == L'{') {
+                // 需要连续写入 2 个 token（LB + 虚拟 begin），先一次性检查容量。
+                if((size_t)tok_cnt + 2 > token_capacity) return AM_LEXER_ERR_CAPACITY;
                 buf_line = line; buf_col = col;
                 EMIT(AM_TOKEN_TYPE_LB, 1, pos, SIZE_MAX);
 

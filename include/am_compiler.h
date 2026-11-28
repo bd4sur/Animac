@@ -41,6 +41,8 @@ typedef struct am_compiler_ctx_t {
     size_t current_lambda_region; // 当前正在编译的区间下标；SIZE_MAX = 无
     am_iaddr_t offset; // 生成的IL代码在目标进程ilcode中的起始偏移量
     am_iaddr_t ret;    // 程序执行完毕后跳转返回的目标iaddr；为0时则使用halt结束
+    am_handle_t top_lambda_handle; // 顶层lambda节点把柄缓存：编译期只解析一次，避免每个lambda都做全堆扫描
+    am_map_t *tailcall_set;        // 尾调用节点把柄集合（惰性构建）：把am_list_find线性查找改为O(1)哈希查找
 } am_compiler_ctx_t;
 
 

@@ -2063,14 +2063,40 @@ am_ast_t *am_parse(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path,
     if (!alloc || !code || !absolute_path) return NULL;
 
     // 词法分析
-    size_t max_tokens = wcslen(code) + 1;
-    am_token_t *tokens = (am_token_t *)am_calloc(alloc, max_tokens * sizeof(am_token_t));
+    // token 数量不再按字符数直接分配上界：'{' 会额外产生一个虚拟 begin token，最坏情况下
+    // token 数约为字符数的 2 倍；而大字符串字面量又会使“按字符数分配”浪费几十 MB。
+    // 这里按“平均每 4 个字符一个 token”做初始估计，并限制在 [256, 16384]；
+    // 容量不足时 am_lexer 返回 AM_LEXER_ERR_CAPACITY，扩容后从源码起点重试（几何增长）。
+    // 使用 am_malloc 而非 am_calloc：token 的所有字段由 lexer 的 EMIT 赋值，无需清零。
+    size_t code_len = wcslen(code);
+    size_t token_capacity = code_len / 4 + 64;
+    if (token_capacity < 256) token_capacity = 256;
+    if (token_capacity > 16384) token_capacity = 16384;
+    if (token_capacity > SIZE_MAX / sizeof(am_token_t)) return NULL;
+
+    am_token_t *tokens = (am_token_t *)am_malloc(alloc, token_capacity * sizeof(am_token_t));
     if (!tokens) return NULL;
 
-    int32_t count = am_lexer(code, tokens);
-    if (count < 0) {
-        am_free(alloc, tokens);
-        return NULL;
+    int32_t count;
+    for (;;) {
+        count = am_lexer(code, tokens, token_capacity);
+        if (count >= 0) break;
+
+        if (count != AM_LEXER_ERR_CAPACITY ||
+            token_capacity > SIZE_MAX / 2 / sizeof(am_token_t)) {
+            am_free(alloc, tokens);
+            return NULL;
+        }
+
+        size_t new_capacity = token_capacity * 2;
+        am_token_t *new_tokens = (am_token_t *)am_realloc(alloc, tokens,
+                                                          new_capacity * sizeof(am_token_t));
+        if (!new_tokens) {
+            am_free(alloc, tokens);
+            return NULL;
+        }
+        tokens = new_tokens;
+        token_capacity = new_capacity;
     }
 
     // 创建 AST
