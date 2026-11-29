@@ -13,6 +13,19 @@
 ;; 两者都拿到对方需要的锁，再请求对方持有的锁，形成循环等待，即典型死锁。
 ;; 第二次 `read` 使用 200ms 超时，超时失败返回 `#undefined`，从而打破死锁并打印检测信息；若不加超时，两个进程将永久阻塞。
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+; 说明：fork 后父子各有计数器副本，故只在父进程输出断言与汇总。
+(define dl_pass 0)
+(define dl_fail 0)
+(define dl_ck
+  (lambda (ok name)
+    (if ok
+        (begin (set! dl_pass (+ dl_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! dl_fail (+ dl_fail 1)) (display "❌ FAIL ") (display name) (newline)))))
+(define dl_summary
+  (lambda ()
+    (display "PASS: ") (display dl_pass) (display "  FAIL: ") (display dl_fail) (newline)))
+
 (define main
   (lambda ()
     (define lockA (System.make_queue 1))
@@ -57,7 +70,9 @@
               (begin
                 (display "parent: DEADLOCK detected, could not acquire B") (newline))
               (begin
-                (display "parent: acquired B (unexpected)") (newline)))))
+                (display "parent: acquired B (unexpected)") (newline)))
+          (dl_ck (== #undefined gotB) "parent-deadlock-detected")
+          (dl_summary)))
 
     (display "process finished") (newline)))
 

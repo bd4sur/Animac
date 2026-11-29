@@ -133,6 +133,3 @@
 
 (display "====== 测试结果汇总 ======") (newline)
 (display "PASS: ") (display pass_count) (display "  FAIL: ") (display fail_count) (newline)
-(if (== fail_count 0)
-    (display "✅ PASS math\n")
-    (display "❌ FAIL math\n"))

@@ -92,8 +92,29 @@
     (newline)
   ))
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define cal_pass 0)
+(define cal_fail 0)
+(define cal_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! cal_pass (+ cal_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! cal_fail (+ cal_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define cal_summary
+  (lambda ()
+    (display "PASS: ") (display cal_pass) (display "  FAIL: ") (display cal_fail) (newline)))
+
 (define run
   (lambda () {
     (Calendar 2026 7)
+    ;; 日历核心逻辑断言（2026-07-01 为周三；2026-07 共 31 天；闰年 2 月 29 天）
+    (cal_check (== (get-week 2026 7 1) 3) "get-week-2026-07-01" 3 (get-week 2026 7 1))
+    (cal_check (== (days-of-month 2026 7) 31) "days-of-month-2026-07" 31 (days-of-month 2026 7))
+    (cal_check (== (days-of-month 2024 2) 29) "leap-year-2024-02" 29 (days-of-month 2024 2))
+    (cal_check (== (days-of-month 2025 2) 28) "non-leap-2025-02" 28 (days-of-month 2025 2))
+    (cal_summary)
   })
 )

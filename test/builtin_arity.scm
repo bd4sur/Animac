@@ -24,9 +24,12 @@
 (define ba_check
   (lambda (name expected actual)
     (if (equal? expected actual)
-        (set! ba_pass (+ ba_pass 1))
         {
-          (display "FAIL ") (display name)
+          (display "✅ PASS ") (display name) (newline)
+          (set! ba_pass (+ ba_pass 1))
+        }
+        {
+          (display "❌ FAIL ") (display name)
           (display ": expected=") (display expected)
           (display " actual=") (display actual)
           (newline)
@@ -36,9 +39,12 @@
 (define ba_check_undef
   (lambda (name actual)
     (if (undefined? actual)
-        (set! ba_pass (+ ba_pass 1))
         {
-          (display "FAIL ") (display name)
+          (display "✅ PASS ") (display name) (newline)
+          (set! ba_pass (+ ba_pass 1))
+        }
+        {
+          (display "❌ FAIL ") (display name)
           (display ": expected=#undefined actual=") (display actual)
           (newline)
           (set! ba_fail (+ ba_fail 1))

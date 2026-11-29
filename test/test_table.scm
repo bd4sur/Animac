@@ -7,14 +7,20 @@
 (Table.set fdj key "复读机")
 (display (Table.get fdj "人类的本质是")) (newline)
 
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define tb_pass 0)
+(define tb_fail 0)
+
 (define assert-equal
   (lambda (name expected actual)
     (if (== expected actual)
         {
-          (display "[PASS] ") (display name) (newline)
+          (set! tb_pass (+ tb_pass 1))
+          (display "✅ PASS ") (display name) (newline)
         }
         {
-          (display "[FAIL] ") (display name)
+          (set! tb_fail (+ tb_fail 1))
+          (display "❌ FAIL ") (display name)
           (display ": expected ") (display expected)
           (display ", actual ") (display actual)
           (newline)
@@ -111,13 +117,23 @@
   (set! i (+ i 1))
 })
 (set! i 0)
+(define gc_stress_bad 0)
 (while (< i 500000) {
   (if (not (== (+ i 1000) (Table.get t5 i)))
       {
-        (display "[FAIL] GC stress at i=") (display i) (newline)
+        (set! gc_stress_bad (+ gc_stress_bad 1))
+        (if (== gc_stress_bad 1)
+            { (display "❌ FAIL GC stress at i=") (display i) (newline) })
       })
   (set! i (+ i 1))
 })
-(display "[PASS] GC stress test") (newline)
+(if (== gc_stress_bad 0) {
+  (set! tb_pass (+ tb_pass 1))
+  (display "✅ PASS GC stress test") (newline)
+} {
+  (set! tb_fail (+ tb_fail 1))
+  (display "❌ FAIL GC stress test: bad=") (display gc_stress_bad) (newline)
+})
 
 (display "=== Table tests finished ===") (newline)
+(display "PASS: ") (display tb_pass) (display "  FAIL: ") (display tb_fail) (newline)

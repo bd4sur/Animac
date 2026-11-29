@@ -70,6 +70,18 @@
     (iter 0 #t)))
 
 ;; 两个十进制大整数字符串相乘，输出也是字符串
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define bi_pass 0)
+(define bi_fail 0)
+(define bi_check
+  (lambda (ok name)
+    (if ok
+        (begin (set! bi_pass (+ bi_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! bi_fail (+ bi_fail 1)) (display "❌ FAIL ") (display name) (newline)))))
+(define bi_summary
+  (lambda ()
+    (display "PASS: ") (display bi_pass) (display "  FAIL: ") (display bi_fail) (newline)))
+
 (define big_int_multiply
   (lambda (astr bstr)
     (define fftlen (fft_len astr bstr))
@@ -92,9 +104,8 @@
     (define output (big_int_multiply "114514" "1919810"))
     (display output)
     (newline)
-    (if (equal? expected output)
-      (display "✅ PASS big_int\n")
-      (display "❌ FAIL big_int\n"))
+    (bi_check (equal? expected output) "big_int")
+    (bi_summary)
     (newline)
   })
 )

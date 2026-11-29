@@ -12,9 +12,9 @@
 (define fail 0)
 (define chk (lambda (name actual expected) {
   (if (equal? actual expected)
-      (begin (set! pass (+ pass 1)) (display "  [PASS] ") (display name) (newline))
+      (begin (set! pass (+ pass 1)) (display "✅ PASS ") (display name) (newline))
       (begin (set! fail (+ fail 1))
-             (display "  [FAIL] ") (display name)
+             (display "❌ FAIL ") (display name)
              (display "  期望=") (display expected)
              (display " 实际=") (display actual) (newline)))
 }))

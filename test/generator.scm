@@ -14,6 +14,21 @@
       (set! count init)
       init) 0)))
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define gen_pass 0)
+(define gen_fail 0)
+(define gen_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! gen_pass (+ gen_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! gen_fail (+ gen_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define gen_summary
+  (lambda ()
+    (display "PASS: ") (display gen_pass) (display "  FAIL: ") (display gen_fail) (newline)))
+
 (define run
   (lambda () {
 
@@ -27,6 +42,8 @@
         (newline)
         (display (generator 666)))
     (newline)
+    (gen_check (== count 10) "generator-1-to-10-count" 10 count)
+    (gen_summary)
 
   })
 )

@@ -285,23 +285,49 @@
 ;; 入口
 ;; ==========================================
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define cas_pass 0)
+(define cas_fail 0)
+(define cas_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! cas_pass (+ cas_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! cas_fail (+ cas_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define cas_summary
+  (lambda ()
+    (display "PASS: ") (display cas_pass) (display "  FAIL: ") (display cas_fail) (newline)))
+
 (define run
   (lambda ()
 
     ;; d/dx[ x^3 - x^2 - (-2x) - 100 ] = 3x^2 - 2x + 2
+    (define cas_d1 (simplify (D '(lambda (x) (- (- (- (* x (* x x)) (* x x)) (* -2 x)) 100)  ))))
     (display "d/dx[ x^3 - x^2 - (-2x) - 100 ] = ")
-    (display (simplify (D '(lambda (x) (- (- (- (* x (* x x)) (* x x)) (* -2 x)) 100)  ))))
+    (display cas_d1)
     (newline)
 
     ;; d/dx[ -x - x^2 ] = -2x - 1
+    (define cas_d2 (simplify (D '(lambda (x) (- (- 0 x) (* x x))  ))))
     (display "d/dx[ -x - x^2 ] = ")
-    (display (simplify (D '(lambda (x) (- (- 0 x) (* x x))  ))))
+    (display cas_d2)
     (newline)
 
     (display "(1919/810) / (114/514) = ")
     (define ep (ediv (make_eint 1919) (make_eint 810)))
     (define eq (ediv (make_eint 114)  (make_eint 514)))
-    (display (ediv ep eq))
+    (define cas_ed (ediv ep eq))
+    (display cas_ed)
     (newline)
+
+    (cas_check (equal? cas_d1 '(lambda (x) (+ (* 3 (* x x)) (+ (* -2 x) 2))))
+               "derivative-cubic" '(lambda (x) (+ (* 3 (* x x)) (+ (* -2 x) 2))) cas_d1)
+    (cas_check (equal? cas_d2 '(lambda (x) (+ (* -2 x) -1)))
+               "derivative-quadratic" '(lambda (x) (+ (* -2 x) -1)) cas_d2)
+    (cas_check (and (equal? (car cas_ed) 'efrac) (== (car (cdr cas_ed)) 25957) (== (car (cdr (cdr cas_ed))) 2430))
+               "rational-division" '(efrac 25957 2430) cas_ed)
+    (cas_summary)
 
 ))

@@ -31,8 +31,8 @@
 
 (define er-check (lambda (name actual expected) {
   (if (equal? actual expected)
-      { (set! er_pass (+ er_pass 1)) (display "  [PASS] ") }
-      { (set! er_fail (+ er_fail 1)) (display "  [FAIL] ") })
+      { (set! er_pass (+ er_pass 1)) (display "✅ PASS ") }
+      { (set! er_fail (+ er_fail 1)) (display "❌ FAIL ") })
   (display name)
   (if (equal? actual expected)
       (newline)

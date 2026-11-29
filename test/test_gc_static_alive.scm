@@ -16,19 +16,32 @@
 
 (native System)
 
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define gsa_pass 0)
+(define gsa_fail 0)
+(define gsa_check
+  (lambda (name expected actual)
+    (if (equal? expected actual)
+        (begin (set! gsa_pass (+ gsa_pass 1))
+               (display "✅ PASS ") (display name) (newline))
+        (begin (set! gsa_fail (+ gsa_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+
 ;; ---------------------------------------------------------------------------
 ;; 场景1：静态字面量列表 push 扩容，连续两轮显式 GC
 ;; ---------------------------------------------------------------------------
 (define anchor '(0))
 (push anchor (cons 99 '()))
 (push anchor (cons 100 '()))
-(display "s1 before-gc len=") (display (length anchor)) (newline)
+(gsa_check "s1 before-gc len" 3 (length anchor))
 (System.gc)
-(display "s1 gc#1 elem1=99=>") (display (car (get_item anchor 1))) (newline)
+(gsa_check "s1 gc#1 elem1" 99 (car (get_item anchor 1)))
 (System.gc)
-(display "s1 gc#2 elem1=99=>") (display (car (get_item anchor 1)))
-(display " elem2=100=>") (display (car (get_item anchor 2)))
-(display " len=3=>") (display (length anchor)) (newline)
+(gsa_check "s1 gc#2 elem1" 99 (car (get_item anchor 1)))
+(gsa_check "s1 gc#2 elem2" 100 (car (get_item anchor 2)))
+(gsa_check "s1 gc#2 len" 3 (length anchor))
 
 ;; ---------------------------------------------------------------------------
 ;; 场景2：静态字面量列表 set_item! 原地改写，连续两轮显式 GC
@@ -37,7 +50,7 @@
 (set_item! box 0 (cons 7 '()))
 (System.gc)
 (System.gc)
-(display "s2 gc#2 box0=7=>") (display (car (get_item box 0))) (newline)
+(gsa_check "s2 gc#2 box0" 7 (car (get_item box 0)))
 
 ;; ---------------------------------------------------------------------------
 ;; 场景3：多层「静态 → 运行期 → 运行期」可达链
@@ -53,12 +66,12 @@
   (push chain (cons i '()))
   (set! i (+ i 1))
 })
-(display "s3 chain-len=2002=>") (display (length chain)) (newline)
+(gsa_check "s3 chain-len" 2002 (length chain))
 (System.gc)
 (System.gc)
-(display "s3 gc#2 elem1=1=>") (display (car (get_item chain 1)))
-(display " elem2001=1999=>") (display (car (get_item chain 2001)))
-(display " elem1000=998=>") (display (car (get_item chain 1000))) (newline)
+(gsa_check "s3 gc#2 elem1" 1 (car (get_item chain 1)))
+(gsa_check "s3 gc#2 elem2001" 1999 (car (get_item chain 2001)))
+(gsa_check "s3 gc#2 elem1000" 998 (car (get_item chain 1000)))
 
 ;; ---------------------------------------------------------------------------
 ;; 场景4：自动触发路径 + 无泄漏校验
@@ -83,9 +96,9 @@
   (set! garbage '())
   (set! k (+ k 1))
 })
-(display "s4 live-len=3001=>") (display (length live))
-(display " first=0=>") (display (car (get_item live 1)))
-(display " last=2999=>") (display (car (get_item live 3000))) (newline)
+(gsa_check "s4 live-len" 3001 (length live))
+(gsa_check "s4 first" 0 (car (get_item live 1)))
+(gsa_check "s4 last" 2999 (car (get_item live 3000)))
 
 ; 无泄漏校验：先回收干净取基准 h1，再制造 3 万个对象的大批垃圾并丢弃、
 ; 再次回收取 h2。h2 应回落到与 h1 同量级（垃圾被回收且存活集未丢失）。
@@ -103,15 +116,12 @@
 (display "s4 heap-used h1(clean)=") (display h1)
 (display " h-garbage=") (display h-garbage)
 (display " h2(after-gc)=") (display h2) (newline)
-(if (< h2 h-garbage)
-    (display "s4 垃圾已回收：h2 < h-garbage")
-    (display "s4 [FAIL] 垃圾未回收：h2 >= h-garbage"))
-(newline)
+(gsa_check "s4 garbage-collected (h2 < h-garbage)" #t (< h2 h-garbage))
 
 ; 最后一轮 GC 之后再次校验存活集完整性（回归的核心断言）
-(display "s4 post-gc live-len=3001=>") (display (length live))
-(display " first=0=>") (display (car (get_item live 1)))
-(display " mid=1499=>") (display (car (get_item live 1500)))
-(display " last=2999=>") (display (car (get_item live 3000))) (newline)
+(gsa_check "s4 post-gc live-len" 3001 (length live))
+(gsa_check "s4 post-gc first" 0 (car (get_item live 1)))
+(gsa_check "s4 post-gc mid" 1499 (car (get_item live 1500)))
+(gsa_check "s4 post-gc last" 2999 (car (get_item live 3000)))
 
-(display "static-alive regression PASSED") (newline)
+(display "PASS: ") (display gsa_pass) (display "  FAIL: ") (display gsa_fail) (newline)

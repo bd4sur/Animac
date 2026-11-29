@@ -1,3 +1,15 @@
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define dw_pass 0)
+(define dw_fail 0)
+(define dw_report
+  (lambda (ok name)
+    (if ok
+        (begin (set! dw_pass (+ dw_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! dw_fail (+ dw_fail 1)) (display "❌ FAIL ") (display name) (newline)))))
+(define dw_summary
+  (lambda ()
+    (display "PASS: ") (display dw_pass) (display "  FAIL: ") (display dw_fail) (newline)))
+
 (native System)
 
 (define out '())
@@ -33,7 +45,7 @@
 (display out)
 (newline)
 
-(if (equal? out '(outer-after inner-after thunk inner-before outer-before
-                    outer-after inner-after thunk inner-before outer-before))
-    (display "✅ PASS gc stress\n")
-    (display "❌ FAIL gc stress\n"))
+(dw_report (equal? out '(outer-after inner-after thunk inner-before outer-before
+                         outer-after inner-after thunk inner-before outer-before))
+           "gc stress")
+(dw_summary)

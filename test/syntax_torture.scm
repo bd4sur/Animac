@@ -27,8 +27,8 @@
 
 (define check (lambda (name actual expected) {
   (if (equal? actual expected)
-      { (set! st_pass (+ st_pass 1)) (display "  [PASS] ") }
-      { (set! st_fail (+ st_fail 1)) (display "  [FAIL] ") })
+      { (set! st_pass (+ st_pass 1)) (display "✅ PASS ") }
+      { (set! st_fail (+ st_fail 1)) (display "❌ FAIL ") })
   (display name)
   (if (equal? actual expected)
       (newline)
@@ -40,8 +40,8 @@
 (define check_near (lambda (name actual expected) {
   (define diff (st_abs (- actual expected)))
   (if (<= diff 0.000000001)
-      { (set! st_pass (+ st_pass 1)) (display "  [PASS] ") }
-      { (set! st_fail (+ st_fail 1)) (display "  [FAIL] ") })
+      { (set! st_pass (+ st_pass 1)) (display "✅ PASS ") }
+      { (set! st_fail (+ st_fail 1)) (display "❌ FAIL ") })
   (display name) (newline)
 }))
 

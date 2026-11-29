@@ -228,6 +228,21 @@
     })))
 
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define lk_pass 0)
+(define lk_fail 0)
+(define lk_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! lk_pass (+ lk_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! lk_fail (+ lk_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define lk_summary
+  (lambda ()
+    (display "PASS: ") (display lk_pass) (display "  FAIL: ") (display lk_fail) (newline)))
+
 (define run
   (lambda () {
     (display "通用列表操作测试（其中大多数是 The Little Schemer 书中的练习题）\n")(newline)
@@ -313,6 +328,31 @@
     (heap_sort array >)
     (display "实际输出：")
     (display array) (newline)
+
+    ;; ---- 汇总断言：逐项复核各测试组（保持原展示输出不变） ----
+    (lk_check (equal? (lat? '(1 2 3 a b)) #t) "lat?-atoms" #t (lat? '(1 2 3 a b)))
+    (lk_check (equal? (lat? '(1 2 3 a "b")) #f) "lat?-string" #f (lat? '(1 2 3 a "b")))
+    (lk_check (equal? (lat? '(1 (2) 3 (a b))) #f) "lat?-nested" #f (lat? '(1 (2) 3 (a b))))
+    (lk_check (equal? (member? 'a '(1 2 3 a b)) #t) "member?-hit" #t (member? 'a '(1 2 3 a b)))
+    (lk_check (equal? (member? 'c '(1 2 3 a b)) #f) "member?-miss" #f (member? 'c '(1 2 3 a b)))
+    (lk_check (equal? (rember 'a '(1 2 3 a b a 4 5 6)) '(1 2 3 b a 4 5 6)) "rember-first" '(1 2 3 b a 4 5 6) (rember 'a '(1 2 3 a b a 4 5 6)))
+    (lk_check (equal? (rember 'a '(1 2 3 b 4 5 6)) '(1 2 3 b 4 5 6)) "rember-none" '(1 2 3 b 4 5 6) (rember 'a '(1 2 3 b 4 5 6)))
+    (lk_check (equal? (delete_atom 'a '(1 2 3 a b a 4 5 6)) '(1 2 3 b 4 5 6)) "delete_atom-all" '(1 2 3 b 4 5 6) (delete_atom 'a '(1 2 3 a b a 4 5 6)))
+    (lk_check (equal? (firsts '((1 2) ((3) a) (b (a)) (4 5 6))) '(1 (3) b 4)) "firsts" '(1 (3) b 4) (firsts '((1 2) ((3) a) (b (a)) (4 5 6))))
+    (lk_check (equal? (insertR 'hello 'a '(1 2 a 3 a)) '(1 2 a hello 3 a)) "insertR" '(1 2 a hello 3 a) (insertR 'hello 'a '(1 2 a 3 a)))
+    (lk_check (equal? (insertL 'hello 'a '(1 2 a 3 a)) '(1 2 hello a 3 a)) "insertL" '(1 2 hello a 3 a) (insertL 'hello 'a '(1 2 a 3 a)))
+    (lk_check (equal? (subst 'hello 'a '(1 2 a 3 a)) '(1 2 hello 3 a)) "subst" '(1 2 hello 3 a) (subst 'hello 'a '(1 2 a 3 a)))
+    (lk_check (equal? (subst2 'hello 'a 3 '(1 2 3 a)) '(1 2 hello a)) "subst2" '(1 2 hello a) (subst2 'hello 'a 3 '(1 2 3 a)))
+    (lk_check (equal? (list_set '(1 2 3 4) 0 10) '(10 2 3 4)) "list_set-0" '(10 2 3 4) (list_set '(1 2 3 4) 0 10))
+    (lk_check (equal? (list_set '(1 2 3 4) 1 20) '(1 20 3 4)) "list_set-1" '(1 20 3 4) (list_set '(1 2 3 4) 1 20))
+    (lk_check (equal? (list_set '(1 2 3 4) 2 30) '(1 2 30 4)) "list_set-2" '(1 2 30 4) (list_set '(1 2 3 4) 2 30))
+    (lk_check (equal? (list_set '(1 2 3 4) 3 40) '(1 2 3 40)) "list_set-3" '(1 2 3 40) (list_set '(1 2 3 4) 3 40))
+    (lk_check (== (length (shuffle 10)) 10) "shuffle-length" 10 (length (shuffle 10)))
+    (lk_check (equal? array '(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)) "heap_sort" '(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9) array)
+    (define lk_b '(6 -3 5 9 -2 6 1 7 -3 5 3 0 4 -1 6 8 2))
+    (bubble_sort lk_b >)
+    (lk_check (equal? lk_b '(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)) "bubble_sort" '(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9) lk_b)
+    (lk_summary)
 
     (newline)
   })

@@ -1,17 +1,26 @@
-;; 辅助测试宏：assert
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define macro_pass 0)
+(define macro_fail 0)
+(define macro_seq 0)
+
+;; 辅助测试宏：assert —— 统一输出 ✅ PASS <name> / ❌ FAIL <name>
+;; 说明：本实现的 syntax-rules 不对 quote 内的模式变量做替换，
+;;       因此用递增编号作为断言标签（配合上文各节标题定位）。
 (define-syntax assert
   (syntax-rules ()
     ((_ expr)
-     (if (not expr)
-         {
-           (display "❌ FAIL")
-           (display 'expr)
-           (newline)
-           (error "Test Failed")
-         } {
-           (display "✅ PASS")
-           (newline)
-         }))))
+     (begin
+       (set! macro_seq (+ macro_seq 1))
+       (if (not expr)
+           {
+             (set! macro_fail (+ macro_fail 1))
+             (display "❌ FAIL assert#") (display macro_seq)
+             (newline)
+           } {
+             (set! macro_pass (+ macro_pass 1))
+             (display "✅ PASS assert#") (display macro_seq)
+             (newline)
+           })))))
 
 ;; ================= 1. my-if =================
 (define-syntax my-if
@@ -185,8 +194,10 @@
 (set! ok (== (f 1 2 3) 6))
 
 (if ok {
+  (set! macro_pass (+ macro_pass 1))
   (display "✅ PASS macro_lambda") (newline)
 } {
+  (set! macro_fail (+ macro_fail 1))
   (display "❌ FAIL macro_lambda") (newline)
 })
 
@@ -211,3 +222,8 @@
 (assert (equal? (flat-comma ((1 #null) (2 20))) '((1 2) (#null 20))))
 
 (display "✅ PASS quasiquote_ellipsis") (newline)
+(set! macro_pass (+ macro_pass 1))
+
+;; 汇总
+(display "PASS: ") (display macro_pass) (display "  FAIL: ") (display macro_fail) (newline)
+(if (> macro_fail 0) (error "Tests failed"))

@@ -25,9 +25,12 @@
 (define sw_check
   (lambda (name expected actual)
     (if (equal? expected actual)
-        (set! sw_pass (+ sw_pass 1))
         {
-          (display "FAIL ") (display name)
+          (display "✅ PASS ") (display name) (newline)
+          (set! sw_pass (+ sw_pass 1))
+        }
+        {
+          (display "❌ FAIL ") (display name)
           (display ": expected=") (display expected)
           (display " actual=") (display actual)
           (newline)

@@ -289,6 +289,21 @@
                       (lambda (x y) ((((f (CDR l)) i) (INC j)) x y))
                    ))))))list)index)NUM_0)))
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define ch_pass 0)
+(define ch_fail 0)
+(define ch_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! ch_pass (+ ch_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! ch_fail (+ ch_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define ch_summary
+  (lambda ()
+    (display "PASS: ") (display ch_pass) (display "  FAIL: ") (display ch_fail) (newline)))
+
 (define run
   (lambda () {
 
@@ -296,7 +311,7 @@
     (newline)
 
     (display "6!=")
-    (display
+    (define ch_fact6
     (SHOWNUM 
     ((Y (lambda (f)
         (lambda (n)
@@ -307,10 +322,12 @@
                               y))
           ))))
     NUM_6)))
+    (display ch_fact6)
     (newline)
 
     (display "Count(1,2,3,3,3)=")
-    (display (SHOWNUM (COUNT (CONS NUM_1 (CONS NUM_2 (CONS NUM_3 (CONS NUM_3 (CONS NUM_3 (NULL_LIST)))))))))
+    (define ch_count (SHOWNUM (COUNT (CONS NUM_1 (CONS NUM_2 (CONS NUM_3 (CONS NUM_3 (CONS NUM_3 (NULL_LIST)))))))))
+    (display ch_count)
     (newline)
 
     (display "List=(")
@@ -322,7 +339,8 @@
     (newline)
 
     (display "Fold(1:10,0,ADD)=")
-    (display (SHOWNUM (FOLD (RANGE NUM_1 NUM_10) NUM_0 ADD)))
+    (define ch_fold (SHOWNUM (FOLD (RANGE NUM_1 NUM_10) NUM_0 ADD)))
+    (display ch_fold)
     (newline)
 
     (display "MAP(1:9,0,INC)=(")
@@ -335,5 +353,10 @@
 
     (newline)
 
+
+    (ch_check (== ch_fact6 720) "factorial-6" 720 ch_fact6)
+    (ch_check (== ch_count 5) "count-1-2-3-3-3" 5 ch_count)
+    (ch_check (== ch_fold 55) "fold-1to10-sum" 55 ch_fold)
+    (ch_summary)
   })
 )

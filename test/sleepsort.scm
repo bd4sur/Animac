@@ -16,6 +16,21 @@
       (lambda ()
         (set! sorted (List.append (get_item array i) sorted))))))
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define ss_pass 0)
+(define ss_fail 0)
+(define ss_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! ss_pass (+ ss_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! ss_fail (+ ss_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define ss_summary
+  (lambda ()
+    (display "PASS: ") (display ss_pass) (display "  FAIL: ") (display ss_fail) (newline)))
+
 (define run
   (lambda()
 
@@ -27,7 +42,11 @@
     (set! i (+ i 1))
     })
 
-    (System.set_timeout 800 (lambda () (display "排序后：") (display sorted) (newline)))
+    (System.set_timeout 800 (lambda ()
+      (display "排序后：") (display sorted) (newline)
+      (ss_check (equal? sorted '(0 1 2 3 4 5 6 6 7 8 9))
+                "sleepsort-ascending" '(0 1 2 3 4 5 6 6 7 8 9) sorted)
+      (ss_summary)))
 
 ))
 

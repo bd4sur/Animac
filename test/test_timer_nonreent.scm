@@ -26,8 +26,8 @@
 
 (define tn_check (lambda (name actual expected) {
   (if (equal? actual expected)
-      { (set! tn_pass (+ tn_pass 1)) (display "  [PASS] ") }
-      { (set! tn_fail (+ tn_fail 1)) (display "  [FAIL] ") })
+      { (set! tn_pass (+ tn_pass 1)) (display "✅ PASS ") }
+      { (set! tn_fail (+ tn_fail 1)) (display "❌ FAIL ") })
   (display name)
   (if (equal? actual expected)
       (newline)

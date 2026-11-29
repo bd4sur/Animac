@@ -1,18 +1,22 @@
 (native System)
 
-; 辅助断言：数值相等则输出 PASS，否则输出 FAIL
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define mec_pass 0)
+(define mec_fail 0)
+
+; 辅助断言：数值相等则输出 ✅ PASS，否则输出 ❌ FAIL
 (define check
   (lambda (name expected actual)
-    (display name)
-    (display ": ")
     (if (== expected actual)
-        (display "PASS")
         (begin
-          (display "FAIL expected ")
-          (display expected)
-          (display " got ")
-          (display actual)))
-    (newline)))
+          (set! mec_pass (+ mec_pass 1))
+          (display "✅ PASS ") (display name) (newline))
+        (begin
+          (set! mec_fail (+ mec_fail 1))
+          (display "❌ FAIL ") (display name)
+          (display "  expected=") (display expected)
+          (display " actual=") (display actual)
+          (newline)))))
 
 ; ============ 1. 卫生宏：宏内部生成的绑定不应捕获外部同名变量 ============
 (define tmp 1000)
@@ -89,3 +93,6 @@
 
 ; ============ 15. System.eval 内宏模板引用宿主顶级变量 ============
 (System.eval "(define-syntax get-host-x (syntax-rules () ((_) host-x))) (check \"T15 eval-macro-hostvar\" 10 (get-host-x))")
+
+;; 汇总
+(display "PASS: ") (display mec_pass) (display "  FAIL: ") (display mec_fail) (newline)

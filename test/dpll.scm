@@ -23,9 +23,9 @@
 
 (define dpll-check (lambda (name actual expected) {
   (if (equal? actual expected)
-      (begin (set! dpll-pass (+ dpll-pass 1)) (display "  [PASS] ") (display name) (newline))
+      (begin (set! dpll-pass (+ dpll-pass 1)) (display "✅ PASS ") (display name) (newline))
       (begin (set! dpll-fail (+ dpll-fail 1))
-             (display "  [FAIL] ") (display name)
+             (display "❌ FAIL ") (display name)
              (display "  期望=") (display expected)
              (display " 实际=") (display actual) (newline)))
 }))

@@ -1,3 +1,15 @@
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define dw_pass 0)
+(define dw_fail 0)
+(define dw_report
+  (lambda (ok name)
+    (if ok
+        (begin (set! dw_pass (+ dw_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! dw_fail (+ dw_fail 1)) (display "❌ FAIL ") (display name) (newline)))))
+(define dw_summary
+  (lambda ()
+    (display "PASS: ") (display dw_pass) (display "  FAIL: ") (display dw_fail) (newline)))
+
 ;;; test_dw_complex_eval_async.scm
 ;;; 目标：在异步回调中通过 System.eval 动态执行包含 dynamic-wind + call/cc 的代码，
 ;;;       验证 dynamic-wind 的 before/after 在 eval 上下文和异步调度下仍然正确。
@@ -39,6 +51,8 @@
   (lambda ()
     (display "out: ") (display out) (newline)
     (if (equal? out expected)
-        (begin (display "✅ PASS eval-async") (newline))
-        (begin (display "❌ FAIL eval-async: expected ") (display expected)
-               (display " but got ") (display out) (newline)))))
+        (begin (set! dw_pass (+ dw_pass 1)) (display "✅ PASS eval-async") (newline))
+        (begin (set! dw_fail (+ dw_fail 1))
+               (display "❌ FAIL eval-async: expected ") (display expected)
+               (display " but got ") (display out) (newline)))
+    (dw_summary)))

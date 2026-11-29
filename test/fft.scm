@@ -72,6 +72,21 @@
 
 
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define fft_pass 0)
+(define fft_fail 0)
+(define fft_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! fft_pass (+ fft_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! fft_fail (+ fft_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define fft_summary
+  (lambda ()
+    (display "PASS: ") (display fft_pass) (display "  FAIL: ") (display fft_fail) (newline)))
+
 (define run
   (lambda () {
     (display "快速傅里叶变换：用于测试数学本地库和列表操作")(newline)
@@ -88,5 +103,10 @@
     (display x2)
     (newline)
     (newline)
+    (fft_check (equal? xx '((8 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1)))
+               "fft-n8" '((8 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1)) xx)
+    (fft_check (equal? x2 '((1 1) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0)))
+               "ifft-n8" '((1 1) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0)) x2)
+    (fft_summary)
   })
 )

@@ -1,3 +1,15 @@
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define dw_pass 0)
+(define dw_fail 0)
+(define dw_report
+  (lambda (ok name)
+    (if ok
+        (begin (set! dw_pass (+ dw_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! dw_fail (+ dw_fail 1)) (display "❌ FAIL ") (display name) (newline)))))
+(define dw_summary
+  (lambda ()
+    (display "PASS: ") (display dw_pass) (display "  FAIL: ") (display dw_fail) (newline)))
+
 ;; test_dw_coroutine.scm
 ;; 基于 dynamic-wind + call/cc 实现一个“可多次任意出入”的协程 demo。
 ;;
@@ -73,8 +85,8 @@
 ;; after-resume2, exit, body-end, enter,
 ;; after-resume1, exit, body-mid, enter,
 ;; after-coro,    exit, body-start, enter
-(if (equal? out '(after-resume2 exit body-end   enter
-                  after-resume1 exit body-mid   enter
-                  after-coro    exit body-start enter))
-    (display "✅ PASS coroutine\n")
-    (display "❌ FAIL coroutine\n"))
+(dw_report (equal? out '(after-resume2 exit body-end   enter
+                         after-resume1 exit body-mid   enter
+                         after-coro    exit body-start enter))
+           "coroutine")
+(dw_summary)

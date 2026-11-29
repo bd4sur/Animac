@@ -91,12 +91,49 @@
         })
         #t))))
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define sdh_pass 0)
+(define sdh_fail 0)
+(define sdh_check
+  (lambda (ok name idx expected actual)
+    (if ok
+        (begin (set! sdh_pass (+ sdh_pass 1))
+               (display "✅ PASS ") (display name) (display idx) (newline))
+        (begin (set! sdh_fail (+ sdh_fail 1))
+               (display "❌ FAIL ") (display name) (display idx)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define sdh_summary
+  (lambda ()
+    (display "PASS: ") (display sdh_pass) (display "  FAIL: ") (display sdh_fail) (newline)))
+
+;; 解的有效性判定：每行/每列/每个 3x3 宫都必须是 1..9 的排列。
+;; 注意：题目由 List.shuffle 随机求解，故只断言“解合法”，不断言具体数字。
+(define sdh_has (lambda (x lst)
+  (if (null? lst) #f (if (== x (car lst)) #t (sdh_has x (cdr lst))))))
+(define sdh_all-1to9 (lambda (lst)
+  (and (sdh_has 1 lst) (sdh_has 2 lst) (sdh_has 3 lst)
+       (sdh_has 4 lst) (sdh_has 5 lst) (sdh_has 6 lst)
+       (sdh_has 7 lst) (sdh_has 8 lst) (sdh_has 9 lst))))
+(define sdh_col-iter (lambda (b i j acc)
+  (if (< i 0) acc (sdh_col-iter b (- i 1) j (cons (get_item (get_item b i) j) acc)))))
+(define sdh_col (lambda (b j) (sdh_col-iter b 8 j '())))
+(define sdh_block-j (lambda (b bi bj i j acc)
+  (if (== j 3) acc
+      (sdh_block-j b bi bj i (+ j 1)
+                   (cons (get_item (get_item b (+ (* bi 3) i)) (+ (* bj 3) j)) acc)))))
+(define sdh_block-i (lambda (b bi bj i acc)
+  (if (== i 3) acc
+      (sdh_block-i b bi bj (+ i 1) (sdh_block-j b bi bj i 0 acc)))))
+(define sdh_block (lambda (b bi bj) (sdh_block-i b bi bj 0 '())))
+
 (define run
   (lambda () {
     (display "解数独测试：") (newline)
     (display "  注意：因问题为随机生成，在有限内存下可能因VM区耗尽而失败，此为正常现象。") (newline)
     (display "是否有解？")
-    (if (solve_shudu board) {
+    (define sdh_solved (solve_shudu board))
+    (if sdh_solved {
         (display "有解，解为：")
         (newline)
         (show board)
@@ -105,5 +142,28 @@
         (display "无解。")
         (newline)
     })
+    (sdh_check sdh_solved "shudu-solvable-" 0 #t sdh_solved)
+    (define r 0)
+    (while (< r 9) {
+      (sdh_check (sdh_all-1to9 (get_item board r)) "row-" r #t (sdh_all-1to9 (get_item board r)))
+      (set! r (+ r 1))
+    })
+    (define c 0)
+    (while (< c 9) {
+      (sdh_check (sdh_all-1to9 (sdh_col board c)) "col-" c #t (sdh_all-1to9 (sdh_col board c)))
+      (set! c (+ c 1))
+    })
+    (define bi 0)
+    (while (< bi 3) {
+      (define bj 0)
+      (while (< bj 3) {
+        (sdh_check (sdh_all-1to9 (sdh_block board bi bj))
+                   "block-" (+ (* bi 10) bj)
+                   #t (sdh_all-1to9 (sdh_block board bi bj)))
+        (set! bj (+ bj 1))
+      })
+      (set! bi (+ bi 1))
+    })
+    (sdh_summary)
   })
 )

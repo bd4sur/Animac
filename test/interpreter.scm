@@ -200,24 +200,44 @@
 
 
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define itp_pass 0)
+(define itp_fail 0)
+(define itp_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! itp_pass (+ itp_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! itp_fail (+ itp_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define itp_summary
+  (lambda ()
+    (display "PASS: ") (display itp_pass) (display "  FAIL: ") (display itp_fail) (newline)))
+
 (define run
   (lambda () {
     (display "The Little Schemer 书中给出的Scheme解释器：")(newline)
 
     (display "期望输出：31") (newline)
     (display "((lambda (x) (add1 x)) 30)=")
-    (display (value '((lambda (x) (add1 x)) 30))) (newline)
+    (define itp_v31 (value '((lambda (x) (add1 x)) 30)))
+    (display itp_v31) (newline)
 
     (display "10!（期望输出3628000）=")
-    (display (value '(((lambda (S)
+    (define itp_v10fact (value '(((lambda (S)
                         ((lambda (x) (S (lambda (y) ((x x) y))))
                           (lambda (x) (S (lambda (y) ((x x) y))))))
                       (lambda (f)
                         (lambda (n)
                           (cond ((= n 0) 1)
                                 (else (* n (f (- n 1)))))))) 10)))
+    (display itp_v10fact) (newline)
 
     (newline)
     (newline)
+    (itp_check (== itp_v31 31) "add1-30" 31 itp_v31)
+    (itp_check (== itp_v10fact 3628800) "factorial-10" 3628800 itp_v10fact)
+    (itp_summary)
   })
 )

@@ -130,4 +130,17 @@
   acc))
 
 ;; 迭代次数可通过修改此处调节（默认规模：宿主约 1 s，基线实现约 8 s）
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define cp_pass 0)
+(define cp_fail 0)
+(define cp_ck
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! cp_pass (+ cp_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! cp_fail (+ cp_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
 (display (render 600)) (newline)
+(cp_ck (< (Math.abs (- (render 600) 311.18)) 0.001) "closure-perf-result" 311.18 (render 600))
+(display "PASS: ") (display cp_pass) (display "  FAIL: ") (display cp_fail) (newline)

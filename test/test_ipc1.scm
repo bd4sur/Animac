@@ -1,5 +1,21 @@
 (native System)
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+; 说明：fork 后父子各有计数器副本，故只在父进程输出断言与汇总。
+(define ip1_pass 0)
+(define ip1_fail 0)
+(define ip1_ck
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! ip1_pass (+ ip1_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! ip1_fail (+ ip1_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define ip1_summary
+  (lambda ()
+    (display "PASS: ") (display ip1_pass) (display "  FAIL: ") (display ip1_fail) (newline)))
+
 (define main
   (lambda ()
     ; 基本创建 / 写 / 读
@@ -42,8 +58,17 @@
         (begin
           (System.write q_to_child 100 2000)
           (define rp (System.read q_to_parent 2000))
-          (display "parent read=") (display rp) (newline)))
+          (display "parent read=") (display rp) (newline)
+          (ip1_ck (== rp 200) "cross-process-parent-read" 200 rp)))
 
-    (display "queue IPC tests done") (newline)))
+    (display "queue IPC tests done") (newline)
+    ;; 父进程侧断言（子进程只打印诊断，不参与计数）
+    (if (not (== 0 pid))
+        (begin
+          (ip1_ck (== w1 #t) "write-immediate" #t w1)
+          (ip1_ck (== r1 42) "read-immediate" 42 r1)
+          (ip1_ck (== r2 #undefined) "read-timeout-empty" #undefined r2)
+          (ip1_ck (== w4 #f) "write-timeout-full" #f w4)
+          (ip1_summary)))))
 
 (main)

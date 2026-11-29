@@ -278,6 +278,18 @@
 
 ; 主函数
 ;   读取到空白字符（32）时停止，并输出调试信息
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define bf_pass 0)
+(define bf_fail 0)
+(define bf_check
+  (lambda (ok name)
+    (if ok
+        (begin (set! bf_pass (+ bf_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! bf_fail (+ bf_fail 1)) (display "❌ FAIL ") (display name) (newline)))))
+(define bf_summary
+  (lambda ()
+    (display "PASS: ") (display bf_pass) (display "  FAIL: ") (display bf_fail) (newline)))
+
 (define bf_interpreter
   (lambda (env cnt)
     (if (== (read_code env) (String.charCodeAt 0 " "))
@@ -309,9 +321,8 @@
     (bf_interpreter env 0)
     (newline)
 
-    (if (equal? "Hello World!\n" output_buffer)
-      (display "✅ PASS brainfuck\n")
-      (display "❌ FAIL brainfuck\n"))
+    (bf_check (equal? "Hello World!\n" output_buffer) "brainfuck")
+    (bf_summary)
 
     (newline)
   })

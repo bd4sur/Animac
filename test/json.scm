@@ -35,8 +35,8 @@
 
 (define check (lambda (name actual expected) {
   (if (equal? actual expected)
-      { (set! js_pass (+ js_pass 1)) (display "  [PASS] ") }
-      { (set! js_fail (+ js_fail 1)) (display "  [FAIL] ") })
+      { (set! js_pass (+ js_pass 1)) (display "✅ PASS ") }
+      { (set! js_fail (+ js_fail 1)) (display "❌ FAIL ") })
   (display name)
   (if (equal? actual expected)
       (newline)

@@ -3,15 +3,22 @@
 
 (native System)
 
-;; 断言计数器：任何一项断言失败都会使 qq-fail-count 增加，
-;; run 末尾据此输出 ✅ PASS qq 或 ❌ FAIL qq
-(define qq-fail-count 0)
+;; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define qq_pass 0)
+(define qq_fail 0)
+(define qq_seq 0)
 
+;; 说明：本文件断言较多且原调用为二参数形式，故用递增编号作为断言标签。
 (define check
   (lambda (expected actual)
-    (if (not (equal? expected actual))
-        (set! qq-fail-count (+ qq-fail-count 1))
-        #t)))
+    (set! qq_seq (+ qq_seq 1))
+    (if (equal? expected actual)
+        (begin (set! qq_pass (+ qq_pass 1))
+               (display "✅ PASS qq#") (display qq_seq) (newline))
+        (begin (set! qq_fail (+ qq_fail 1))
+               (display "❌ FAIL qq#") (display qq_seq)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
 
 ;; 供 unquote-splicing 用例使用的宏（宏定义须在模块顶层）
 ;; 宏展开生成含 ,@ 的 quasiquote（模式变量在 quasiquote 模板中替换）
@@ -215,10 +222,8 @@
 
     (newline)
 
-    ;; 汇总：全部断言通过输出 ✅ PASS qq，否则输出 ❌ FAIL qq
-    (if (== qq-fail-count 0)
-        (display "✅ PASS qq\n")
-        (display "❌ FAIL qq\n"))
+    ;; 汇总
+    (display "PASS: ") (display qq_pass) (display "  FAIL: ") (display qq_fail) (newline)
 
   })
 )

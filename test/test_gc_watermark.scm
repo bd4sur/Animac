@@ -8,6 +8,21 @@
 (native System)
 
 ;; 场景1：垃圾搅动
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define gwm_pass 0)
+(define gwm_fail 0)
+(define gwm_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! gwm_pass (+ gwm_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! gwm_fail (+ gwm_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define gwm_summary
+  (lambda ()
+    (display "PASS: ") (display gwm_pass) (display "  FAIL: ") (display gwm_fail) (newline)))
+
 (define churn
   (lambda (rounds)
     (define i 0)
@@ -43,3 +58,10 @@
 (display "big length=") (display (length big)) (newline)
 
 (display "survived, final memstat=") (display (System.memstat)) (newline)
+
+;; 断言：存活列表完整；堆用量低于容量（水位 GC 生效）
+(define gwm_survived (length big))
+(define gwm_mem (System.memstat))
+(gwm_check (== gwm_survived 100000) "surviving-list-length" 100000 gwm_survived)
+(gwm_check (< (get_item gwm_mem 3) (get_item gwm_mem 2)) "heap-used-below-capacity" #t (< (get_item gwm_mem 3) (get_item gwm_mem 2)))
+(gwm_summary)

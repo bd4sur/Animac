@@ -30,8 +30,8 @@
 
 (define check (lambda (name actual expected) {
   (if (equal? actual expected)
-      { (set! sq_pass (+ sq_pass 1)) (display "  [PASS] ") }
-      { (set! sq_fail (+ sq_fail 1)) (display "  [FAIL] ") })
+      { (set! sq_pass (+ sq_pass 1)) (display "✅ PASS ") }
+      { (set! sq_fail (+ sq_fail 1)) (display "❌ FAIL ") })
   (display name)
   (if (equal? actual expected)
       (newline)
@@ -164,8 +164,8 @@
 (define check-near (lambda (name actual expected) {
   (define diff (Math.abs (- actual expected)))
   (if (< diff sq-eps)
-      { (set! sq_pass (+ sq_pass 1)) (display "  [PASS] ") }
-      { (set! sq_fail (+ sq_fail 1)) (display "  [FAIL] ") })
+      { (set! sq_pass (+ sq_pass 1)) (display "✅ PASS ") }
+      { (set! sq_fail (+ sq_fail 1)) (display "❌ FAIL ") })
   (display name)
   (if (< diff sq-eps)
       (newline)

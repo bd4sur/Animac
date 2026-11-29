@@ -1,4 +1,19 @@
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define fact_pass 0)
+(define fact_fail 0)
+(define fact_check
+  (lambda (ok name expected actual)
+    (if ok
+        (begin (set! fact_pass (+ fact_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! fact_fail (+ fact_fail 1))
+               (display "❌ FAIL ") (display name)
+               (display "  expected=") (display expected)
+               (display " actual=") (display actual) (newline)))))
+(define fact_summary
+  (lambda ()
+    (display "PASS: ") (display fact_pass) (display "  FAIL: ") (display fact_fail) (newline)))
+
 (define fac_cps
 (lambda (cont)
   (cont (lambda (n)
@@ -53,14 +68,15 @@
 
     (display "阶乘测试①：真·CPS阶乘")(newline)
     (display "期望结果：3628800")(newline)
-    (display "实际结果：")
-    (((fac_cps (lambda (x) x)) 10) (lambda (x) (display x)))
-    (newline)
+    (define fac10 (((fac_cps (lambda (x) x)) 10) (lambda (x) x)))
+    (display "实际结果：") (display fac10) (newline)
+    (fact_check (== fac10 3628800) "cps-factorial-10" 3628800 fac10)
     (newline)
 
     (display "阶乘测试②：CPS和set!的结合")(newline)
     (display "5!（期望120）=")
-    (display (fac 5 (lambda (x) x)))
+    (define fac5 (fac 5 (lambda (x) x)))
+    (display fac5)
     (newline)
     (display "闭包调用次数（期望5）=")
     (display clo-count)
@@ -68,13 +84,18 @@
     (display "阶乘递归调用次数（期望6）=")
     (display fac-count)
     (newline)
+    (fact_check (== fac5 120) "cps-set-factorial-5" 120 fac5)
+    (fact_check (== clo-count 5) "closure-call-count" 5 clo-count)
+    (fact_check (== fac-count 6) "recursive-call-count" 6 fac-count)
     (newline)
 
     (display "尾调用优化测试：大量的尾递归调用")(newline)
     (display "期望结果：5000050000")(newline)
     (display "实际结果：")
-    (display (sum_iter 100000 0))
+    (define sum100k (sum_iter 100000 0))
+    (display sum100k)
     (newline)
+    (fact_check (== sum100k 5000050000) "tail-recursive-sum-100000" 5000050000 sum100k)
     (newline)
 
     (display "快速求幂算法：测试cond语句")(newline)
@@ -85,9 +106,12 @@
         (cond ((== exp 0) init)
               ((== 0 (mod exp 2)) (power (* base base) (/ exp 2) init))
               (else (power base (- exp 1) (* base init))))))
-    (display (power 2 30 1))
+    (define p2_30 (power 2 30 1))
+    (display p2_30)
     (newline)
     (newline)
+    (fact_check (== p2_30 1073741824) "fast-power-2^30" 1073741824 p2_30)
 
+    (fact_summary)
   })
 )

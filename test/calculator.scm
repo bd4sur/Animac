@@ -276,6 +276,18 @@
       'application
     })))
 
+; 断言计数（治理：统一 ✅/❌ 输出 + 末尾 PASS/FAIL 统计）
+(define calc_pass 0)
+(define calc_fail 0)
+(define calc_check
+  (lambda (ok name)
+    (if ok
+        (begin (set! calc_pass (+ calc_pass 1)) (display "✅ PASS ") (display name) (newline))
+        (begin (set! calc_fail (+ calc_fail 1)) (display "❌ FAIL ") (display name) (newline)))))
+(define calc_summary
+  (lambda ()
+    (display "PASS: ") (display calc_pass) (display "  FAIL: ") (display calc_fail) (newline)))
+
 (define eval
   (lambda (ast)
     (define tot (type_of_token ast))
@@ -360,9 +372,8 @@
     (display output)
     (newline)
 
-    (if (equal? output 320)
-        (display "✅ PASS calculator\n")
-        (display "❌ FAIL calculator\n"))
+    (calc_check (equal? output 320) "calculator")
+    (calc_summary)
 
     (newline)
   })
