@@ -1952,19 +1952,22 @@ static int32_t op_duplicate(am_runtime_t *rt, am_process_t *proc, am_value_t ope
 // evalcleanup：System.eval 执行结束后的清理指令
 // ===============================================================================
 
-typedef struct {
-    am_handle_t first_handle;
-    am_handle_t last_handle;
-} eval_unmark_ctx_t;
+// 清除本次 eval 新增把柄的 static 标记。
+// 说明：eval 新增把柄是 [first_handle, last_handle] 的连续区间（handle_counter 自增），
+//       直接按区间查询即可，不再 am_heap_iter 扫描整个 proc heap。
+static void eval_unmark_static_range(am_process_t *proc, am_handle_t first_handle,
+                                     am_handle_t last_handle) {
+    if (!proc || !proc->heap || first_handle > last_handle) return;
 
-
-static void eval_unmark_static_cb(am_handle_t handle, am_value_t value, void *user_data) {
-    eval_unmark_ctx_t *ctx = (eval_unmark_ctx_t *)user_data;
-    if (handle < ctx->first_handle || handle > ctx->last_handle) return;
-    if (!am_value_is_ptr(value)) return;
-    am_object_t *obj = am_value_to_ptr(value);
-    if (am_object_check_static(obj) == 0) {
-        am_object_set_static(obj, -1);
+    for (am_handle_t hd = first_handle; ; hd++) {
+        am_value_t value = am_heap_get(proc->vm_alloc, proc->heap_alloc, proc->heap, hd);
+        if (am_value_is_ptr(value)) {
+            am_object_t *obj = am_value_to_ptr(value);
+            if (am_object_check_static(obj) == 0) {
+                am_object_set_static(obj, -1);
+            }
+        }
+        if (hd == last_handle) break; // 防止 last_handle == SIZE_MAX 时回绕
     }
 }
 
@@ -2080,12 +2083,9 @@ static int32_t op_evalcleanup(am_runtime_t *rt, am_process_t *proc, am_value_t o
         proc->ilcode_length = old_ilen;
     }
 
-    // 3. 清除 eval 引入的静态对象标记，使它们可以被后续 GC 回收
-    if (first_handle <= last_handle) {
-        eval_unmark_ctx_t ctx = { first_handle, last_handle };
-        am_heap_iter(proc->vm_alloc, proc->heap_alloc, proc->heap,
-                     eval_unmark_static_cb, &ctx);
-    }
+    // 3. 清除 eval 引入的静态对象标记，使它们可以被后续 GC 回收。
+    //    只扫描本次 eval 新增的把柄区间，避免每次 eval 全堆扫描（O(heap) → O(eval 节点数)）。
+    eval_unmark_static_range(proc, first_handle, last_handle);
 
     // 4. 清理 eval 引入的 ILTEMP 临时变量（只在尾部且类型为 ILTEMP 时收缩）
     eval_cleanup_var_tables(proc, old_var_len);

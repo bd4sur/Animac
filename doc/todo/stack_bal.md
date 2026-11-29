@@ -330,4 +330,4 @@ int32_t am_native_Lib_func(am_runtime_t *rt, am_process_t *proc) {
 - **常量折叠/清理**：编译期折叠常量 `if` 与恒假 `while`；删除跳到下一条实际保留指令的冗余 `goto`，同步重映射标签与 λ 区间。
 - **禁止静态不可达删除**：一等续体可恢复到任意捕获点，`call/cc` 下“不可达”不成立。初版删除无条件转移后的指令曾导致 `test_dw_complex_eval_async` 失败。
 - **回归要求**：`test/*.scm` 的 `ilcode_length`/`opstack_depth` 不再要求与旧版逐值一致（IL 被有意缩短），但必须通过 `testall.sh`、`testall_errors.sh`、`testall_amalg.sh` 和 `-DAM_CLOSURE_VERIFY` 全量影子验证；`AM_FRAME_TRACE` 的 slot 改写计数应与旧版一致或更优。
-- **已知交互**：`System.eval` 的 `op_evalcleanup` 仍全堆扫描；更少的 eval 指令数会增加周期 GC 之间的堆增长，可能放大 O(n²) 扫描。`test_eval.scm` 是当前唯一显著回归，后续应改为范围清理或分配量驱动 GC。
+- **`System.eval` 清理（已修复）**：`op_evalcleanup` 改为按 `[first_handle,last_handle]` 区间清理（`eval_unmark_static_range`），不再全堆扫描。此前 codegen 后 `test_eval.scm` 由 12.7s 退化到 19.8s，修复后为 2.44s（原始版 13.5s）。不变量：eval 新增把柄是 `handle_counter` 的连续区间；不得改回全堆遍历。

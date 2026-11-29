@@ -7474,6 +7474,27 @@ N=8000 总体约 **122×**；compile 约 **300×**，parse 约 **76×**。每翻
 2. 或让 GC 触发同时考虑分配量/堆增长；
 3. 修复后重跑同一套基准。
 
+### 四·补：evalcleanup 全堆扫描修复（已实施）
+
+- 改动：删除 `eval_unmark_static_cb` + `am_heap_iter` 全堆遍历，改为 `eval_unmark_static_range`，
+  按 `[first_handle, last_handle]` 逐个 `am_heap_get` 检查并清除 static 标记。
+  该区间正是本次 eval 新增把柄（`heap->handle_counter` 自增），与旧实现的区间判断完全等价，
+  只是不再遍历整个 heap。
+- 复杂度：`O(heap 容量)` → `O(本次 eval 新增把柄数)`。
+
+实测（`test/test_eval.scm`，10 万次 eval）：
+
+| 版本 | user time | cycles |
+|---|---:|---:|
+| `a60b599`（原始） | 13.50s | — |
+| `628bf14`（阶段 2） | 12.73s | ~62–65B |
+| `11c8c5b`（codegen，未修） | 19.77s | ~96–99B |
+| 本次修复 | **2.44s** | **~12.2B** |
+
+- 相对原始版本：**5.5× 更快**；相对 codegen 提交：**8× 更快**。
+- `heap_used` 全程有界（8MB 内回落至 6.4MB），无 static 标记残留/泄漏。
+- 全量 69 个非 eval 用例：user 总量 35.15s → **34.04s（−3.2%）**，平均 RSS 10,582 → **10,186KB（−3.7%）**。
+
 ## 五、空间与验证
 
 - 运行期平均峰值 RSS：12,093KB → 12,048KB（−0.38%）；排除 `test_eval.scm` 为 10,326 → 10,265KB（−0.60%）。
