@@ -4,6 +4,18 @@
 
 决定：①将2022年（#21）之前的工单迁移到本文档；②新工单使用本文档作记录和跟踪，不再使用GitHub自带工单管理机制。
 
+## 40 【故障】String.atom_to_string 整数格式化在 ILP32 目标上错读变参 Closed
+
+2026-12-07
+
+**现象描述**：在 ESP32-P4（RISC-V ILP32）等 `long` 为 32 位的目标上，非负整数经 `String.atom_to_string` 转换后错误显示为 `21`，负整数走同一机制时错读为 `23`；受影响的包括图片序号、分类号、核号等所有依赖该转换的文本，以及缓存文件名、资源路径、持久化等非显示用途。Linux LP64 上 `uint64_t/int64_t` 恰好就是 `unsigned long/long`，类型偶然匹配，因此长期未暴露。
+
+**根因**：`src/am_native_String.c` 的 `uint/int` 分支把 `am_uint_t/am_int_t` 强转为固定 64 位类型，却使用依赖 `long` 位宽的 `%lu/%ld`。ILP32 上 `long` 只有 32 位，格式符与实参类型不匹配，属于未定义行为；格式化函数从错误的变参槽读取，当前编译结果中该槽恰好残留 TPV 类型标签 `AM_VALUE_TAG_UINT`（0x15=21）或 `AM_VALUE_TAG_INT`（0x17=23）。
+
+**修复**：`uint` 分支改用 `%llu` 并显式转换为 `unsigned long long`，`int` 分支改用 `%lld` 并显式转换为 `long long`，与解释器核心既有的数字输出路径保持一致；同时改用 `swprintf` 返回值确定字符串长度，避免格式化失败后扫描未初始化缓冲区。浮点 `%g` 语义不变。
+
+**回归**：新增 `test/test_string_atom_to_string.scm`，直接对转换结果使用 `String.equals` 断言（不依赖另一条 `display` 格式化路径），覆盖 uint 的 0/1/9/10/21/42/123456、int 的 -1/-42/-123456、正值的 int TPV、连续转换与拼接、0–9 列表缓存，以及 float `%g` 对照。已登记 `testall.sh` 与 `testall_amalg.sh`。
+
 ## 39 【故障】运行期短字符串驻留表只增不减，导致内存泄漏 Closed
 
 2026-10-21

@@ -37,6 +37,7 @@ for t in \
     test_macro.scm \
     closure_sem.scm \
     test_math.scm \
+    test_string_atom_to_string.scm \
     test_mec.scm \
     test_table.scm \
     syntax_torture.scm \
