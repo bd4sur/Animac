@@ -1,0 +1,42 @@
+解数独测试：
+  注意：因问题为随机生成，在有限内存下可能因VM区耗尽而失败，此为正常现象。
+是否有解？有解，解为：
+	(1 2 3 9 7 4 8 6 5)
+	(4 5 6 2 1 8 3 9 7)
+	(7 8 9 6 3 5 2 4 1)
+	(9 4 5 1 2 3 6 7 8)
+	(3 7 8 4 5 6 9 1 2)
+	(6 1 2 7 8 9 5 3 4)
+	(8 9 4 5 6 7 1 2 3)
+	(2 3 7 8 9 1 4 5 6)
+	(5 6 1 3 4 2 7 8 9)
+
+✅ PASS shudu-solvable-0
+✅ PASS row-0
+✅ PASS row-1
+✅ PASS row-2
+✅ PASS row-3
+✅ PASS row-4
+✅ PASS row-5
+✅ PASS row-6
+✅ PASS row-7
+✅ PASS row-8
+✅ PASS col-0
+✅ PASS col-1
+✅ PASS col-2
+✅ PASS col-3
+✅ PASS col-4
+✅ PASS col-5
+✅ PASS col-6
+✅ PASS col-7
+✅ PASS col-8
+✅ PASS block-0
+✅ PASS block-1
+✅ PASS block-2
+✅ PASS block-10
+✅ PASS block-11
+✅ PASS block-12
+✅ PASS block-20
+✅ PASS block-21
+✅ PASS block-22
+PASS: 28  FAIL: 0

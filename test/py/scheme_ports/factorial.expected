@@ -1,0 +1,24 @@
+阶乘测试①：真·CPS阶乘
+期望结果：3628800
+实际结果：3628800
+✅ PASS cps-factorial-10
+
+阶乘测试②：CPS和set!的结合
+5!（期望120）=120
+闭包调用次数（期望5）=5
+阶乘递归调用次数（期望6）=6
+✅ PASS cps-set-factorial-5
+✅ PASS closure-call-count
+✅ PASS recursive-call-count
+
+尾调用优化测试：大量的尾递归调用
+期望结果：5000050000
+实际结果：5000050000
+✅ PASS tail-recursive-sum-100000
+
+快速求幂算法：测试cond语句
+期望结果：1073741824
+实际结果：1073741824
+
+✅ PASS fast-power-2^30
+PASS: 6  FAIL: 0

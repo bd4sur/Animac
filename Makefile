@@ -31,8 +31,8 @@ amalg: animac_core.h animac_core.c
 # 等宿主相关内容按需单独编译链接
 HOST_SRCS := src/am_host.c src/am_highlight.c $(wildcard src/am_native_*.c)
 
-main_amalg: main.c animac_core.c animac_core.h $(HOST_SRCS)
-	$(CC) $(CFLAGS) -o $@ main.c animac_core.c $(HOST_SRCS) $(LDFLAGS)
+main_amalg: main.c animac_core.c animac_core.h $(HOST_SRCS) src/am_py2scm.c include/am_py2scm.h
+	$(CC) $(CFLAGS) -o $@ main.c animac_core.c src/am_py2scm.c $(HOST_SRCS) $(LDFLAGS)
 
 repl_amalg: main_repl.c src/am_repl.c animac_core.c animac_core.h $(HOST_SRCS)
 	$(CC) $(CFLAGS) -o $@ main_repl.c src/am_repl.c animac_core.c $(HOST_SRCS) $(LDFLAGS) -lreadline

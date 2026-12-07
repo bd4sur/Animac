@@ -1,0 +1,11 @@
+中缀表达式解析：
+表达式：1 +-2 * -(3.0 + -4 * (+5 + -(13 % 7) * -(7 + +8 * -9) / 2.5 + -sqrt(3.0^2)) / 4) - -5
+词元序列：
+1 | + | -2 | * | - | ( | 3.0 | + | -4 | * | ( | +5 | + | - | ( | 13 | % | 7 | ) | * | - | ( | 7 | + | +8 | * | -9 | ) | / | 2.5 | + | - | sqrt | ( | 3.0 | ^ | 2 | ) | ) | / | 4 | ) | - | -5 | 
+抽象语法树：
+((81 operator -) ((2 operator +) (0 number 1) ((6 operator *) (4 number -2) ((8 operator -) ((14 operator +) (10 number 3.0) ((76 operator /) ((19 operator *) (17 number -4) ((60 operator +) ((25 operator +) (23 number +5) ((54 operator /) ((37 operator *) ((27 operator -) ((32 operator %) (29 number 13) (34 number 7))) ((39 operator -) ((43 operator +) (41 number 7) ((48 operator *) (46 number +8) (51 number -9))))) (56 number 2.5))) ((62 operator -) ((63 identifier sqrt) ((71 operator ^) (68 number 3.0) (72 number 2)))))) (78 number 4)))))) (84 number -5))
+预期结果：320
+实际结果：320
+✅ PASS calculator
+PASS: 1  FAIL: 0
+

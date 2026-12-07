@@ -1,0 +1,119 @@
+[cp-r1]
+[cp-r2]
+====== A. 事实查询 ======
+[cp-pred]parent
+[cp-pred-t]#f
+✅ PASS A1 parent(tom,X) 解数
+[cp-sub0]((X bob))
+[cp-a2-0]bob
+[cp-a2-1]liz
+✅ PASS A2 解含 bob
+✅ PASS A3 解含 liz
+[cp-pred]parent
+[cp-pred-t]#f
+✅ PASS A4 parent(X,bob) 解数
+✅ PASS A5 解为 tom
+[cp-pred]parent
+[cp-pred-t]#f
+✅ PASS A6 无解查询
+====== B. 规则推导 ======
+[cp-rules-n]1
+[cp-pred]grandparent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+✅ PASS B1 grandparent(tom,X) 解数
+✅ PASS B2 含 ann
+✅ PASS B3 含 joe
+====== C. 递归规则 ======
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-parent-tom-Y]2
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+✅ PASS C1 ancestor(tom,kate) 有解
+✅ PASS C2 解数
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+✅ PASS C3 反向无解
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]ancestor
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+[cp-pred]parent
+[cp-pred-t]#f
+✅ PASS C4 tom 全后代数（bob,liz,ann,joe,kate）
+====== 汇总 ======
+PASS: 13  FAIL: 0

@@ -1,0 +1,346 @@
+灵机一动，Animac！
+
+======================== Animac 测试用例 ========================
+基于FFT的大整数乘法
+预期结果（直接数字相乘） = 219845122340
+实际结果（大数乘法算法） = 219845122340
+✅ PASS big_int
+PASS: 1  FAIL: 0
+
+✅ PASS big_int
+======================== Animac 测试用例 ========================
+本测试用例是Brainfuck的Scheme实现。
+出于学习研究目的，所有递归全部使用Y组合子实现，可能需要数十秒或者更长的时间才能执行完毕。
+预期输出：Hello World!
+Hello World!
+== Brainfuck DEBUG ===================================================
+ DP = 6
+ CP = 126
+MEM = (0 0 72 100 87 33 10 0 0 0 0 0 0 0 0 0 0 0 0 0 43 43 43 43 43 43 43 43 91 62 43 43 43 43 91 62 43 43 62 43 43 43 62 43 43 43 62 43 60 60 60 60 45 93 62 43 62 43 62 45 62 62 43 91 60 93 60 45 93 62 62 46 62 45 45 45 46 43 43 43 43 43 43 43 46 46 43 43 43 46 62 62 46 60 45 46 60 46 43 43 43 46 45 45 45 45 45 45 46 45 45 45 45 45 45 45 45 46 62 62 43 46 62 43 43 46 32)
+======================================================================
+iteration steps = 986
+
+✅ PASS brainfuck
+PASS: 1  FAIL: 0
+
+✅ PASS brainfuck
+======================== Animac 测试用例 ========================
+中缀表达式解析：
+表达式：1 +-2 * -(3.0 + -4 * (+5 + -(13 % 7) * -(7 + +8 * -9) / 2.5 + -sqrt(3.0^2)) / 4) - -5
+词元序列：
+1 | + | -2 | * | - | ( | 3.0 | + | -4 | * | ( | +5 | + | - | ( | 13 | % | 7 | ) | * | - | ( | 7 | + | +8 | * | -9 | ) | / | 2.5 | + | - | sqrt | ( | 3.0 | ^ | 2 | ) | ) | / | 4 | ) | - | -5 | 
+抽象语法树：
+((81 operator -) ((2 operator +) (0 number 1) ((6 operator *) (4 number -2) ((8 operator -) ((14 operator +) (10 number 3.0) ((76 operator /) ((19 operator *) (17 number -4) ((60 operator +) ((25 operator +) (23 number +5) ((54 operator /) ((37 operator *) ((27 operator -) ((32 operator %) (29 number 13) (34 number 7))) ((39 operator -) ((43 operator +) (41 number 7) ((48 operator *) (46 number +8) (51 number -9))))) (56 number 2.5))) ((62 operator -) ((63 identifier sqrt) ((71 operator ^) (68 number 3.0) (72 number 2)))))) (78 number 4)))))) (84 number -5))
+预期结果：320
+实际结果：320
+✅ PASS calculator
+PASS: 1  FAIL: 0
+
+✅ PASS calculator
+======================== Animac 测试用例 ========================
+Animac测试用例：日历
+2026年7月
+====================
+Mo Tu We Th Fr Sa Su
+====================
+       1  2  3  4  5
+ 6  7  8  9 10 11 12
+13 14 15 16 17 18 19
+20 21 22 23 24 25 26
+27 28 29 30 31 
+====================
+
+✅ PASS get-week-2026-07-01
+✅ PASS days-of-month-2026-07
+✅ PASS leap-year-2024-02
+✅ PASS non-leap-2025-02
+PASS: 4  FAIL: 0
+✅ PASS calendar
+======================== Animac 测试用例 ========================
+d/dx[ x^3 - x^2 - (-2x) - 100 ] = (lambda (x) (+ (* 3 (* x x)) (+ (* -2 x) 2)))
+d/dx[ -x - x^2 ] = (lambda (x) (+ (* -2 x) -1))
+(1919/810) / (114/514) = (efrac 25957 2430)
+✅ PASS derivative-cubic
+✅ PASS derivative-quadratic
+✅ PASS rational-division
+PASS: 3  FAIL: 0
+✅ PASS cas
+======================== Animac 测试用例 ========================
+Church编码：测试Scheme语言核心
+6!=720
+Count(1,2,3,3,3)=5
+List=(12345N)
+Range(2,7)=(234567N)
+Fold(1:10,0,ADD)=55
+MAP(1:9,0,INC)=(2345678910N)
+Proj(2:10,5)=7
+
+✅ PASS factorial-6
+✅ PASS count-1-2-3-3-3
+✅ PASS fold-1to10-sum
+PASS: 3  FAIL: 0
+✅ PASS church_encoding
+======================== Animac 测试用例 ========================
+阶乘测试①：真·CPS阶乘
+期望结果：3628800
+实际结果：3628800
+✅ PASS cps-factorial-10
+
+阶乘测试②：CPS和set!的结合
+5!（期望120）=120
+闭包调用次数（期望5）=5
+阶乘递归调用次数（期望6）=6
+✅ PASS cps-set-factorial-5
+✅ PASS closure-call-count
+✅ PASS recursive-call-count
+
+尾调用优化测试：大量的尾递归调用
+期望结果：5000050000
+实际结果：5000050000
+✅ PASS tail-recursive-sum-100000
+
+快速求幂算法：测试cond语句
+期望结果：1073741824
+实际结果：1073741824
+
+✅ PASS fast-power-2^30
+PASS: 6  FAIL: 0
+✅ PASS factorial
+======================== Animac 测试用例 ========================
+快速傅里叶变换：用于测试数学本地库和列表操作
+FFT期望结果：((8 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1))
+FFT实际结果：((8 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1) (0 1))
+IFFT期望结果：((1 1) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0))
+IFFT实际结果：((1 1) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0) (1 0))
+
+✅ PASS fft-n8
+✅ PASS ifft-n8
+PASS: 2  FAIL: 0
+✅ PASS fft
+======================== Animac 测试用例 ========================
+The Little Schemer 书中给出的Scheme解释器：
+期望输出：31
+((lambda (x) (add1 x)) 30)=31
+10!（期望输出3628000）=3628800
+
+
+✅ PASS add1-30
+✅ PASS factorial-10
+PASS: 2  FAIL: 0
+✅ PASS interpreter
+======================== Animac 测试用例 ========================
+通用列表操作测试（其中大多数是 The Little Schemer 书中的练习题）
+lat? 测试
+期望输出：#t #f #f
+实际输出：#t #f #f
+member? 测试
+期望输出：#t #f
+实际输出：#t #f
+rember 测试
+期望输出：(1 2 3 b a 4 5 6)
+实际输出：(1 2 3 b a 4 5 6)
+期望输出：(1 2 3 b 4 5 6)
+实际输出：(1 2 3 b 4 5 6)
+delete_atom 测试
+期望输出：(1 2 3 b 4 5 6)
+实际输出：(1 2 3 b 4 5 6)
+firsts 测试
+期望输出：(1 (3) b 4)
+实际输出：(1 (3) b 4)
+insertR 测试
+期望输出：(1 2 a hello 3 a)
+实际输出：(1 2 a hello 3 a)
+insertL 测试
+期望输出：(1 2 hello a 3 a)
+实际输出：(1 2 hello a 3 a)
+subst 测试
+期望输出：(1 2 hello 3 a)
+实际输出：(1 2 hello 3 a)
+subst2 测试
+期望输出：(1 2 hello a)
+实际输出：(1 2 hello a)
+list_set 测试
+期望输出：(10 2 3 4) (1 20 3 4) (1 2 30 4) (1 2 3 40)
+实际输出：(10 2 3 4) (1 20 3 4) (1 2 30 4) (1 2 3 40)
+shuffle 测试
+实际输出（随机，仅显示长度）：10
+bubble_sort 测试
+期望输出：(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)
+实际输出：(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)
+heap_sort 测试
+期望输出：(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)
+实际输出：(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)
+✅ PASS lat?-atoms
+✅ PASS lat?-string
+✅ PASS lat?-nested
+✅ PASS member?-hit
+✅ PASS member?-miss
+✅ PASS rember-first
+✅ PASS rember-none
+✅ PASS delete_atom-all
+✅ PASS firsts
+✅ PASS insertR
+✅ PASS insertL
+✅ PASS subst
+✅ PASS subst2
+✅ PASS list_set-0
+✅ PASS list_set-1
+✅ PASS list_set-2
+✅ PASS list_set-3
+✅ PASS shuffle-length
+✅ PASS heap_sort
+✅ PASS bubble_sort
+PASS: 20  FAIL: 0
+
+✅ PASS list
+======================== Animac 测试用例 ========================
+Man or Boy Test
+A[10] = -67 / 期望-67
+A[11] = -138 / 期望-138
+A[12] = -291 / 期望-291
+
+✅ PASS man-or-boy-A10
+✅ PASS man-or-boy-A11
+✅ PASS man-or-boy-A12
+PASS: 3  FAIL: 0
+✅ PASS man_or_boy
+======================== Animac 测试用例 ========================
+快速排序：测试验证列表操作、if、and/or等特殊结构
+期望结果：(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)
+实际结果：(-3 -3 -2 -1 0 1 2 3 4 5 5 6 6 6 7 8 9)
+
+✅ PASS quicksort-sample
+PASS: 1  FAIL: 0
+✅ PASS quicksort
+======================== Animac 测试用例 ========================
+Quine测试：
+预期输出：((lambda (x) (cons x (cons (cons quote (cons x '())) '()))) (quote (lambda (x) (cons x (cons (cons quote (cons x '())) '())))))
+实际输出：((lambda (x) (cons x (cons (cons quote (cons x '())) '()))) (quote (lambda (x) (cons x (cons (cons quote (cons x '())) '())))))
+
+✅ PASS quine-self-reproduce
+PASS: 1  FAIL: 0
+✅ PASS quine
+======================== Animac 测试用例 ========================
+解数独测试：
+  注意：因问题为随机生成，在有限内存下可能因VM区耗尽而失败，此为正常现象。
+是否有解？有解，解为：
+	(1 2 3 9 7 4 8 6 5)
+	(4 5 6 2 1 8 3 9 7)
+	(7 8 9 6 3 5 2 4 1)
+	(9 4 5 1 2 3 6 7 8)
+	(3 7 8 4 5 6 9 1 2)
+	(6 1 2 7 8 9 5 3 4)
+	(8 9 4 5 6 7 1 2 3)
+	(2 3 7 8 9 1 4 5 6)
+	(5 6 1 3 4 2 7 8 9)
+
+✅ PASS shudu-solvable-0
+✅ PASS row-0
+✅ PASS row-1
+✅ PASS row-2
+✅ PASS row-3
+✅ PASS row-4
+✅ PASS row-5
+✅ PASS row-6
+✅ PASS row-7
+✅ PASS row-8
+✅ PASS col-0
+✅ PASS col-1
+✅ PASS col-2
+✅ PASS col-3
+✅ PASS col-4
+✅ PASS col-5
+✅ PASS col-6
+✅ PASS col-7
+✅ PASS col-8
+✅ PASS block-0
+✅ PASS block-1
+✅ PASS block-2
+✅ PASS block-10
+✅ PASS block-11
+✅ PASS block-12
+✅ PASS block-20
+✅ PASS block-21
+✅ PASS block-22
+PASS: 28  FAIL: 0
+✅ PASS shudu
+======================== Animac 测试用例 ========================
+====== A. 语句形式的值统一为 #undefined（stack_bal.md §9 实测案例）======
+✅ PASS A1  单臂if假分支 (if #f 1)
+✅ PASS A2  cond全部落空 (cond (#f 1))
+✅ PASS A3  while零迭代 (while #f 1)
+✅ PASS A4  空begin (begin)
+✅ PASS A5  define的值
+✅ PASS A6  define的绑定生效
+✅ PASS A7  set!的值
+✅ PASS A8  set!的绑定生效
+✅ PASS A9  display的值
+
+✅ PASS A10 newline的值
+✅ PASS A11 push的值
+✅ PASS A12 set_item!的值
+✅ PASS A13 push/set_item!副作用生效
+====== B. 语句边界pop：中间结果不残留 ======
+✅ PASS B1  begin中间表达式被pop
+✅ PASS B2  begin嵌套空begin
+✅ PASS B3  多表达式函数体恰好返回1个值
+✅ PASS B4  多表达式函数体作cons参数
+✅ PASS B5  ISSUES#34 quasiquote不受残留污染
+✅ PASS B6  unquote-splicing多表达式函数体
+✅ PASS B7  lambda体以define结尾
+✅ PASS B8  lambda体以display结尾
+✅ PASS B9  begin内混用语句形式
+====== C. 分支/循环各路径栈效应一致 ======
+✅ PASS C1  单臂if真分支
+✅ PASS C2  尾位置单臂if假分支
+✅ PASS C3  尾位置单臂if真分支
+✅ PASS C4  尾位置cond落空
+✅ PASS C5  尾位置cond命中
+✅ PASS C6  仅else的cond
+✅ PASS C7  多子句cond落空后命中else
+✅ PASS C8  while体产值表达式不污染计数
+✅ PASS C9  while循环的值
+✅ PASS C10 while正常迭代结束
+✅ PASS C11 嵌套while与break/continue
+====== D. 调用协议精确化（净 -argc+1） ======
+✅ PASS D1  两次多表达式调用求和
+✅ PASS D2  运算符位置为if（η变换）
+✅ PASS D3  运算符位置为begin（η变换）
+✅ PASS D4  立即调用的多表达式lambda
+✅ PASS D5  深层嵌套调用
+✅ PASS D6  非尾递归求和(500)
+====== E. 尾递归在opstack上恒界（回归保障） ======
+✅ PASS E1  多语句函数体尾递归(100000层)
+✅ PASS E2  尾递归累加(100000)
+====== G. 语句型native函数返回 #undefined（stack_bal.md §12） ======
+✅ PASS G5  Table.set
+✅ PASS G6  Table.delete
+✅ PASS G7  Table.get缺失键
+====== H. 既有形式不变量 ======
+✅ PASS H1  (and) 恒#t
+✅ PASS H2  (or) 恒#f
+✅ PASS H3  (and 1 2) 恒#t
+✅ PASS H4  (or #f 3) 恒#t
+✅ PASS H5  quasiquote拼接空列表被吸收
+✅ PASS H6  quasiquote多重拼接
+====== 栈平衡测试汇总 ======
+PASS: 50  FAIL: 0
+✅ PASS stack_balance
+======================== Animac 测试用例 ========================
+简单递归函数测试：来自 The Little Schemer 第四章
+期望结果：30 30 550 600 (6 6 6 6 6) 27 5 3 0
+实际结果：30 30 550 600 (6 6 6 6 6) 27 5 3 0
+
+✅ PASS add
+✅ PASS add_r
+✅ PASS addtup
+✅ PASS multiply
+✅ PASS vector_pointwise_add
+✅ PASS mypow
+✅ PASS div
+✅ PASS len-nonempty
+✅ PASS len-empty
+PASS: 9  FAIL: 0
+✅ PASS tls
+======================== Animac 测试用例 ========================
+PASS: 16  FAIL: 0

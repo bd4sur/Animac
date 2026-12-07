@@ -1,0 +1,9 @@
+Man or Boy Test
+A[10] = -67 / 期望-67
+A[11] = -138 / 期望-138
+A[12] = -291 / 期望-291
+
+✅ PASS man-or-boy-A10
+✅ PASS man-or-boy-A11
+✅ PASS man-or-boy-A12
+PASS: 3  FAIL: 0

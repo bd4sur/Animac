@@ -1,0 +1,44 @@
+====== A. 基础访问 ======
+✅ PASS A1 行数
+✅ PASS A2 列数
+✅ PASS A3 ref
+✅ PASS A4 set原地生效
+✅ PASS A5 identity对角线
+✅ PASS A6 identity非对角线
+✅ PASS A7 zero尺寸
+✅ PASS A9 原矩阵改回
+====== B. 转置与线性运算 ======
+✅ PASS B1 转置数值例
+✅ PASS B2 转置两次复原
+✅ PASS B3 加法数值例
+✅ PASS B4 数乘数值例
+✅ PASS B5 单位阵乘法不变
+====== C. 矩阵乘法 ======
+✅ PASS C1 2×2乘法数值例
+✅ PASS C2 非方阵乘法 2×3·3×2
+✅ PASS C3 结合律 (AB)C=A(BC)
+✅ PASS C4 转置性质 (A·B)^T=B^T·A^T
+✅ PASS C5 mulvec[0]
+✅ PASS C5b mulvec[1]
+====== D. 行列式 ======
+✅ PASS D1 det[[1,2],[3,4]]=-2
+✅ PASS D2 det换行变号
+✅ PASS D3 det上三角=对角积
+✅ PASS D4 det奇异矩阵=0
+✅ PASS D5 det 4×4
+====== E. 逆与求解 ======
+✅ PASS E1 A·A⁻¹≈I
+✅ PASS E2 A⁻¹·A≈I
+✅ PASS E3 奇异矩阵逆为#null
+✅ PASS E4 解代回残差 x1
+✅ PASS E5 解代回残差 x2
+✅ PASS E6 Hilbert4 A·A⁻¹≈I
+====== F. 幂法 ======
+✅ PASS F1 幂法 diag(2,1)→2
+✅ PASS F2 幂法 diag(3,2,1)→3
+✅ PASS F3 幂法 diag(1,5,2)→5
+====== G. 规模 ======
+✅ PASS G1 大矩阵尺寸
+✅ PASS G2 乘积尺寸
+====== 汇总 ======
+PASS: 35  FAIL: 0

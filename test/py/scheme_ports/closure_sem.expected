@@ -1,0 +1,25 @@
+== I1 创建时快照 ==
+✅ PASS I1-a 每轮闭包各自快照
+✅ PASS I1-b set! 后旧快照失效
+== I2 set! 写穿透 ==
+✅ PASS I2-a 子闭包看到新值
+✅ PASS I2-b 兄弟闭包
+✅ PASS I2-c 多层嵌套
+✅ PASS I2-d 变更前后
+== I3 本帧绑定优先于外层同名 ==
+✅ PASS I3-a 形参遮蔽全局
+✅ PASS I3-b 全局未被破坏
+✅ PASS I3-c 形参被 set!
+✅ PASS I3-d 内层形参遮蔽外层局部
+== I4 闭包跨 GC 存活 ==
+✅ PASS 200 个闭包跨 GC
+== 尾调用自复用 ==
+✅ PASS 尾递归
+✅ PASS 尾递归内建闭包
+== 高阶函数与返回闭包 ==
+✅ PASS 返回闭包
+✅ PASS 闭包组合
+== 递归与相互递归 ==
+✅ PASS 相互递归
+✅ PASS fib(18)
+PASS: 17  FAIL: 0

@@ -1,0 +1,60 @@
+====== A. 语句形式的值统一为 #undefined（stack_bal.md §9 实测案例）======
+✅ PASS A1  单臂if假分支 (if #f 1)
+✅ PASS A2  cond全部落空 (cond (#f 1))
+✅ PASS A3  while零迭代 (while #f 1)
+✅ PASS A4  空begin (begin)
+✅ PASS A5  define的值
+✅ PASS A6  define的绑定生效
+✅ PASS A7  set!的值
+✅ PASS A8  set!的绑定生效
+✅ PASS A9  display的值
+
+✅ PASS A10 newline的值
+✅ PASS A11 push的值
+✅ PASS A12 set_item!的值
+✅ PASS A13 push/set_item!副作用生效
+====== B. 语句边界pop：中间结果不残留 ======
+✅ PASS B1  begin中间表达式被pop
+✅ PASS B2  begin嵌套空begin
+✅ PASS B3  多表达式函数体恰好返回1个值
+✅ PASS B4  多表达式函数体作cons参数
+✅ PASS B5  ISSUES#34 quasiquote不受残留污染
+✅ PASS B6  unquote-splicing多表达式函数体
+✅ PASS B7  lambda体以define结尾
+✅ PASS B8  lambda体以display结尾
+✅ PASS B9  begin内混用语句形式
+====== C. 分支/循环各路径栈效应一致 ======
+✅ PASS C1  单臂if真分支
+✅ PASS C2  尾位置单臂if假分支
+✅ PASS C3  尾位置单臂if真分支
+✅ PASS C4  尾位置cond落空
+✅ PASS C5  尾位置cond命中
+✅ PASS C6  仅else的cond
+✅ PASS C7  多子句cond落空后命中else
+✅ PASS C8  while体产值表达式不污染计数
+✅ PASS C9  while循环的值
+✅ PASS C10 while正常迭代结束
+✅ PASS C11 嵌套while与break/continue
+====== D. 调用协议精确化（净 -argc+1） ======
+✅ PASS D1  两次多表达式调用求和
+✅ PASS D2  运算符位置为if（η变换）
+✅ PASS D3  运算符位置为begin（η变换）
+✅ PASS D4  立即调用的多表达式lambda
+✅ PASS D5  深层嵌套调用
+✅ PASS D6  非尾递归求和(500)
+====== E. 尾递归在opstack上恒界（回归保障） ======
+✅ PASS E1  多语句函数体尾递归(100000层)
+✅ PASS E2  尾递归累加(100000)
+====== G. 语句型native函数返回 #undefined（stack_bal.md §12） ======
+✅ PASS G5  Table.set
+✅ PASS G6  Table.delete
+✅ PASS G7  Table.get缺失键
+====== H. 既有形式不变量 ======
+✅ PASS H1  (and) 恒#t
+✅ PASS H2  (or) 恒#f
+✅ PASS H3  (and 1 2) 恒#t
+✅ PASS H4  (or #f 3) 恒#t
+✅ PASS H5  quasiquote拼接空列表被吸收
+✅ PASS H6  quasiquote多重拼接
+====== 栈平衡测试汇总 ======
+PASS: 50  FAIL: 0

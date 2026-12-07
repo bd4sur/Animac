@@ -1,0 +1,32 @@
+====== A. 建表与插行 ======
+✅ PASS A1 行数
+✅ PASS A2 列数
+====== B. 过滤与投影 ======
+[cp-b1]
+✅ PASS B1 部门过滤行数
+[cp-b2]
+[cp-b2a]
+[sal]8800
+[sal]7000
+[sal]5800
+[sal]6200
+[sal]7500
+[sal]9000
+[cp-b2b]
+✅ PASS B2 高薪过滤行数
+✅ PASS B3 投影行数
+[cp-p2]Dave
+[cp-p2-name]Dave
+✅ PASS B4 投影取值（头插序第3行为Dave）
+====== C. 排序与截取 ======
+✅ PASS C1 排序首行
+✅ PASS C2 排序末行
+✅ PASS C3 limit行数
+✅ PASS C4 limit第2行
+====== D. 聚合 ======
+✅ PASS D1 count
+✅ PASS D2 sum
+✅ PASS D3 avg
+✅ PASS D4 eng 薪资总和
+====== 汇总 ======
+PASS: 14  FAIL: 0

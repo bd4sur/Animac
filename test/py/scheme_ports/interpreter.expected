@@ -1,0 +1,9 @@
+The Little Schemer 书中给出的Scheme解释器：
+期望输出：31
+((lambda (x) (add1 x)) 30)=31
+10!（期望输出3628000）=3628800
+
+
+✅ PASS add1-30
+✅ PASS factorial-10
+PASS: 2  FAIL: 0

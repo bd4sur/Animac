@@ -1,0 +1,62 @@
+====== Math.atan2 测试 ======
+✅ PASS atan2(1, 1)   =  π/4
+✅ PASS atan2(1, -1)  =  3π/4
+✅ PASS atan2(-1, -1) = -3π/4
+✅ PASS atan2(-1, 1)  = -π/4
+✅ PASS atan2(0, 0)   =  0
+✅ PASS atan2(0, -1)  =  π
+✅ PASS atan2(1, 0)   =  π/2
+✅ PASS atan2(-1, 0)  = -π/2
+✅ PASS atan2(2, 3) == atan(2/3)
+✅ PASS atan2(-1, 5) < 0
+✅ PASS atan2(1.5, 2.5) 混合参数
+====== Math.bit_and / bit_or / bit_xor / bit_not 测试 ======
+✅ PASS bit_and 12 10 = 8
+✅ PASS bit_or  12 10 = 14
+✅ PASS bit_xor 12 10 = 6
+✅ PASS bit_not 0 = MAX_UINT
+✅ PASS bit_and 255 15 = 15
+✅ PASS bit_or 240 15 = 255
+✅ PASS bit_xor 255 255 = 0
+✅ PASS bit_and a a = a
+✅ PASS bit_or  a 0 = a
+✅ PASS bit_or  a MAX = MAX
+✅ PASS bit_and a MAX = a
+✅ PASS bit_xor a a = 0
+✅ PASS bit_xor a 0 = a
+✅ PASS bit_and a 0 = 0
+✅ PASS bit_not(bit_not a) = a
+✅ PASS De Morgan: ~(a&b) = ~a|~b
+✅ PASS De Morgan: ~(a|b) = ~a&~b
+====== Math.bit_shl / bit_lshr 测试 ======
+✅ PASS bit_shl 1 4 = 16
+✅ PASS bit_shl 3 2 = 12
+✅ PASS bit_shl 1 58 = 2^58
+✅ PASS bit_shl 0 n = 0
+✅ PASS bit_shl a 0 = a
+✅ PASS bit_lshr 16 2 = 4
+✅ PASS bit_lshr a 0 = a
+✅ PASS bit_lshr MAX 56 = 7
+✅ PASS bit_lshr SIGN_BIT 58 = 1
+✅ PASS bit_shl 1 59 = 0
+✅ PASS bit_shl 1 100 = 0
+✅ PASS bit_lshr 1 59 = 0
+✅ PASS bit_lshr MAX 59 = 0
+✅ PASS bit_shl 2^58 1 = 0（截断）
+✅ PASS lshr(shl 99 7, 7) = 99
+====== Math.bit_ashr 测试 ======
+✅ PASS bit_ashr 255 4 = 15
+✅ PASS bit_ashr a 0 = a
+✅ PASS bit_ashr 正数 == lshr
+✅ PASS bit_ashr MAX 4 = MAX（全 1 不变）
+✅ PASS bit_ashr MAX 58 = MAX
+✅ PASS bit_ashr 2^58 58 = MAX
+✅ PASS bit_ashr 2^58 56 = MAX - 3
+✅ PASS ashr 与 lshr 对负数结果不同
+✅ PASS lshr 2^58 10 = 2^48
+✅ PASS bit_ashr 正数 59 = 0
+✅ PASS bit_ashr 正数 100 = 0
+✅ PASS bit_ashr MAX 59 = MAX
+✅ PASS bit_ashr MAX 100 = MAX
+====== 测试结果汇总 ======
+PASS: 56  FAIL: 0

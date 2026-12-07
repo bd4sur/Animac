@@ -1,0 +1,6 @@
+Quine测试：
+预期输出：((lambda (x) (cons x (cons (cons quote (cons x '())) '()))) (quote (lambda (x) (cons x (cons (cons quote (cons x '())) '())))))
+实际输出：((lambda (x) (cons x (cons (cons quote (cons x '())) '()))) (quote (lambda (x) (cons x (cons (cons quote (cons x '())) '())))))
+
+✅ PASS quine-self-reproduce
+PASS: 1  FAIL: 0

@@ -1,0 +1,16 @@
+print("-" * 12)
+print([0] * 3)
+print(2 * [1, 2])
+print(1, 2, 3, sep="-")
+print("no newline", end="")
+print("!")
+d = {"a": 1, "b": 2}
+del d["a"]
+print(len(d), d)
+print("abc" < "abd", "b" > "a", "ab" == "ab", "ab" != "ac")
+print("abc".startswith("ab"), "abc".endswith("bc"), "abc".find("b"))
+print((1 + 2) * 3, 10 // 3, 10 % 3, 2 ** 8)
+print(1 << 4, 32 >> 2, 6 & 3, 6 | 3, 6 ^ 3, ~5)
+print(7 / 2, 7.0 / 2, 1.5 + 2)
+print(not 0, not 1, not "x")
+print(min("apple", "banana"), max("apple", "banana"))

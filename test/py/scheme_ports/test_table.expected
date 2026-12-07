@@ -1,0 +1,32 @@
+复读机
+✅ PASS empty length
+✅ PASS string key get
+✅ PASS length after one set
+✅ PASS string key overwrite
+✅ PASS length after overwrite
+✅ PASS int key 1
+✅ PASS int key 2
+✅ PASS float key 2.5
+✅ PASS number keys length
+✅ PASS symbol key foo
+✅ PASS symbol key bar
+✅ PASS contains hello
+✅ PASS contains notexist
+✅ PASS contains int 1
+✅ PASS contains float 2.5
+✅ PASS contains symbol foo
+✅ PASS get missing returns undefined
+✅ PASS todelete exists
+✅ PASS todelete removed
+✅ PASS empty get
+✅ PASS empty contains
+✅ PASS empty length
+✅ PASS keys length
+✅ PASS mixed number
+✅ PASS mixed symbol
+✅ PASS mixed string
+✅ PASS mixed length
+✅ PASS lambda value apply
+✅ PASS GC stress test
+=== Table tests finished ===
+PASS: 29  FAIL: 0

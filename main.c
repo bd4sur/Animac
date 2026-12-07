@@ -6,6 +6,7 @@
 #include <assert.h>
 
 #include "animac.h"
+#include "am_py2scm.h"
 
 #include "am_host.h"
 #include "am_highlight.h"
@@ -343,6 +344,82 @@ static void test_runtime_load_from_file(char *path) {
 }
 
 
+/* 运行 .py 入口前，自动翻译同目录的依赖模块（<mod>.py -> <mod>.scm）。
+ * 依赖名来自翻译器的 am_py_last_imports()；递归处理依赖的依赖。
+ * 返回 0 成功；-1 失败（已打印诊断）。 */
+static int py_ensure_dependencies(const char *entry_path) {
+    char *dir_owned = am_path_dirname(entry_path);
+    const char *dir = dir_owned ? dir_owned : ".";
+    wchar_t dir_w[512];
+    am_mbstowcs(dir_w, dir, 512);
+
+    const wchar_t *const *mods = NULL;
+    size_t nmods = am_py_last_imports(&mods);
+
+    wchar_t queue[64][128];
+    size_t qn = 0;
+    wchar_t visited[64][128];
+    size_t nvis = 0;
+    int rc = 0;
+
+    for (size_t i = 0; i < nmods && qn < 64; i++)
+        if (wcslen(mods[i]) < 128) wcscpy(queue[qn++], mods[i]);
+
+    while (qn > 0) {
+        wchar_t mod[128];
+        wcscpy(mod, queue[0]);
+        qn--;
+        memmove(queue, queue + 1, qn * sizeof(queue[0]));
+
+        int seen = 0;
+        for (size_t i = 0; i < nvis; i++)
+            if (!wcscmp(visited[i], mod)) { seen = 1; break; }
+        if (seen) continue;
+        wcscpy(visited[nvis++], mod);
+
+        wchar_t py_path[1024], scm_path[1024];
+        swprintf(py_path, sizeof(py_path) / sizeof(py_path[0]), L"%ls/%ls.py", dir_w, mod);
+        swprintf(scm_path, sizeof(scm_path) / sizeof(scm_path[0]), L"%ls/%ls.scm", dir_w, mod);
+
+        char mod_mb[256];
+        am_wcstombs(mod_mb, mod, sizeof(mod_mb));
+
+        wchar_t *src = read_file_as_wstring(py_path);
+        if (!src) {
+            fprintf(stderr,
+                    "[Py] 缺少依赖模块 '%s.scm'：同目录下也没有 %s/%s.py\n"
+                    "     请先翻译该模块：./main --py-translate %s/%s.py\n",
+                    mod_mb, dir, mod_mb, dir, mod_mb);
+            rc = -1;
+            break;
+        }
+
+        am_py_options_t opt;
+        memset(&opt, 0, sizeof(opt));
+        opt.module_name = mod;
+        wchar_t *body = am_py_to_scheme_ex(src, &opt);
+        free(src);
+        if (!body) { rc = -1; break; } /* [Py] 诊断已由翻译器输出 */
+
+        if (am_py_write_utf8_file(scm_path, body) != 0) {
+            fprintf(stderr, "[Py] 无法写入 %s/%s.scm\n", dir, mod_mb);
+            free(body);
+            rc = -1;
+            break;
+        }
+        free(body);
+        fprintf(stderr, "[Py] 自动翻译依赖: %s/%s.py\n", dir, mod_mb);
+
+        const wchar_t *const *m2 = NULL;
+        size_t n2 = am_py_last_imports(&m2);
+        for (size_t i = 0; i < n2 && qn < 64; i++)
+            if (wcslen(m2[i]) < 128) wcscpy(queue[qn++], m2[i]);
+    }
+
+    if (dir_owned) free(dir_owned);
+    return rc;
+}
+
 int main(int argc, char* argv[]) {
 
 
@@ -351,6 +428,62 @@ int main(int argc, char* argv[]) {
     if (!setlocale(LC_ALL, "")) {
         fprintf(stderr, "setlocale failed\n");
         return 1;
+    }
+
+    /* --py-dump-prelude：打印翻译器内联的运行时前奏（可用于编译自检）。 */
+    if (argc >= 2 && strcmp(argv[1], "--py-dump-prelude") == 0) {
+        am_py_print_prelude();
+        return 0;
+    }
+
+    /* --py-translate a.py [b.py ...]：把 Python 子集翻译成同名 .scm 模块。
+     * 每个模块使用自己的文件名作为 __name__（入口文件仍由直接运行 .py 时
+     * 使用 "__main__"）。 */
+    if (argc >= 3 && strcmp(argv[1], "--py-translate") == 0) {
+        int rc = 0;
+        for (int i = 2; i < argc; i++) {
+            char *dot = strrchr(argv[i], '.');
+            char *slash = strrchr(argv[i], '/');
+            if (!dot || strcmp(dot, ".py") != 0) {
+                fprintf(stderr, "[Py] 只接受 .py 文件: %s\n", argv[i]);
+                rc = 1;
+                continue;
+            }
+            wchar_t path_w[256];
+            am_mbstowcs(path_w, argv[i], 256);
+            wchar_t *src = read_file_as_wstring(path_w);
+            if (!src) { fprintf(stderr, "[Py] 无法读取 %s\n", argv[i]); rc = 1; continue; }
+
+            /* module_name = 去扩展名的 basename */
+            const char *base = slash ? slash + 1 : argv[i];
+            size_t base_len = (size_t)(dot - base);
+            wchar_t modname[256];
+            size_t k = 0;
+            for (size_t j = 0; j < base_len && k + 1 < 256; j++) modname[k++] = (wchar_t)base[j];
+            modname[k] = L'\0';
+
+            am_py_options_t opt;
+            memset(&opt, 0, sizeof(opt));
+            opt.module_name = modname;
+            wchar_t *body = am_py_to_scheme_ex(src, &opt);
+            free(src);
+            if (!body) { rc = 1; continue; }
+
+            /* 目标路径：同目录同名 .scm */
+            wchar_t out_path[256];
+            wcscpy(out_path, path_w);
+            out_path[wcslen(out_path) - 3] = L'\0';
+            wcscat(out_path, L".scm");
+
+            if (am_py_write_utf8_file(out_path, body) != 0) {
+                fprintf(stderr, "[Py] 写入失败: %s\n", argv[i]);
+                rc = 1;
+            } else {
+                fprintf(stderr, "[Py] 已翻译: %s\n", argv[i]);
+            }
+            free(body);
+        }
+        return rc;
     }
 
     // 读取源码文件（支持UTF-8）
@@ -386,6 +519,53 @@ int main(int argc, char* argv[]) {
         assert(code != NULL);
         wcscpy(code, scheme_code);
         free(scheme_code);
+
+        test_runtime_load_from_wstring(code, argv[1]);
+    } else if (ext != NULL && strcmp(ext, ".py") == 0) {
+        am_allocator_pool_reset_vm(g_pool);
+        am_allocator_pool_reset_heap(g_pool);
+
+        wchar_t path_w_stack[256];
+        am_mbstowcs(path_w_stack, argv[1], 256);
+        wchar_t *file_content = read_file_as_wstring(path_w_stack);
+        if (!file_content) {
+            fprintf(stderr, "无法读取文件: %s\n", argv[1]);
+            am_allocator_pool_destroy(g_pool);
+            return 1;
+        }
+
+        /* 翻译器输出“模块体”，这里包唯一一层 lambda：模块的顶层 define
+         * 必须处于顶层 lambda 中才能被 import 导出。 */
+        wchar_t *scheme_body = am_py_to_scheme(file_content);
+        free(file_content);
+        if (!scheme_body) {
+            am_allocator_pool_destroy(g_pool);
+            g_pool = NULL;
+            vm_alloc = NULL;
+            heap_alloc = NULL;
+            return 1; /* 翻译器已把 [Py] 错误打到 stderr */
+        }
+
+        /* 先落盘同级依赖模块（import A -> A.scm），否则链接器找不到 */
+        if (py_ensure_dependencies(argv[1]) != 0) {
+            free(scheme_body);
+            am_allocator_pool_destroy(g_pool);
+            g_pool = NULL;
+            vm_alloc = NULL;
+            heap_alloc = NULL;
+            return 1;
+        }
+
+        const wchar_t *prefix = L"((lambda () \n";
+        const wchar_t *suffix = L"\n))";
+        size_t body_len = wcslen(scheme_body);
+        size_t code_len = wcslen(prefix) + body_len + wcslen(suffix);
+        wchar_t *code = (wchar_t *)am_malloc(vm_alloc, (code_len + 1) * sizeof(wchar_t));
+        assert(code != NULL);
+        wcscpy(code, prefix);
+        wcscat(code, scheme_body);
+        wcscat(code, suffix);
+        free(scheme_body);
 
         test_runtime_load_from_wstring(code, argv[1]);
     } else {

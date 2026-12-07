@@ -6,3 +6,5 @@ repl_amalg
 *.exe
 animac_core.c
 animac_core.h
+test/py/imports/mod.scm
+test/py/scheme_ports/*.scm

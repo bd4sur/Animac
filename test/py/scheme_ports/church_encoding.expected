@@ -1,0 +1,13 @@
+Church编码：测试Scheme语言核心
+6!=720
+Count(1,2,3,3,3)=5
+List=(12345N)
+Range(2,7)=(234567N)
+Fold(1:10,0,ADD)=55
+MAP(1:9,0,INC)=(2345678910N)
+Proj(2:10,5)=7
+
+✅ PASS factorial-6
+✅ PASS count-1-2-3-3-3
+✅ PASS fold-1to10-sum
+PASS: 3  FAIL: 0
