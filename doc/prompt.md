@@ -7767,3 +7767,216 @@ am_value_t *bodies = (am_value_t *)am_malloc(alloc, body_count * sizeof(am_value
 - P2：`am_debug.c`、`am_js2scm.c` 的直接系统分配，后续移出核心伞形或改造为注入分配器；
 - 可选空间回收：compile scratch arena；
 - 本轮未改模块磁盘格式，`MODULE_VERSION` 不变；未提交 Git。
+
+# 2026-12-08 编译期栈深分析与链接期峰值治理（B1/B2 + C1/C2）
+
+## 一、背景
+
+下游（`infer` 的 markdown 应用）复测结论：32 位宿主在 32MB 池下已可达标（把池的 VM/heap 边界让给 VM 后 wasm32 约 23.5MB），但 64 位仍卡在编译期一个 **8MB 连续分配块**：
+
+```
+segregated_malloc ← segregated_realloc（倍增：旧块+新块同场）
+  ← compiler_depth_grow ← compiler_depth_search
+  ← am_compiler_opstack_depth_analysis ← am_compile
+```
+
+markdown 的 IL 只有 34,442 条指令，DFS 工作栈却倍增到 524,288 帧（=8MB/16B，15 倍于指令数）；wasm32 上同一处请求 4MB。下游为此提出“DFS 压栈去重（约 25 行）”补丁，并要求评估其与“链接期早释放”两条优化。
+
+复核发现该补丁的前提写反了：
+
+- `compiler_depth_search` 里的 `best_depth[iaddr]` 记录的是**已见过的最大深度**（剪枝条件 `depth <= best_depth` 才跳过），目标是求 opstack 最大深度；
+- 补丁按“记录已排队的最小深度、`d >= pending` 即剪”实现，剪掉的正是更深的路径。实测（`json.scm`）分析输出 2165 → 207、`linalg.scm` 1752 → 123、`miniprolog.scm` 1025 → 47，是系统性地低估；
+- 即便改成安全方向（`d <= pending` 剪），压栈只降 3%、工作栈峰值只降 25%（展开次数完全相同），**消不掉 8MB**。
+
+因此本轮没有采用该补丁，改为先定位根因，再按“栈深分析 → 链接期”两段分批实施，每批独立回归、独立提交。
+
+## 二、根因审计
+
+### 1. 变量/native 目标的 `call` 不减 argc（8MB 的真因）
+
+`compiler_stack_effect` 把 `AM_VM_OP_call` 记为净效应 0；DFS 只在目标能解析成 label/iaddr 时，用被调方序言的 `store` 串长度反推 argc：
+
+```c
+if (target != SIZE_MAX && target < ctx->icount) {
+    size_t argc = 0;
+    for (am_iaddr_t j = target; j < ctx->icount && ctx->ilcode[j].opcode == AM_VM_OP_store; j++) argc++;
+    cont_depth = (next_depth > argc) ? (next_depth - argc + 1) : 1;
+}
+DEPTH_PUSH(iaddr + 1, cont_depth);   // 目标不可解析（变量/native）→ 不减 argc
+```
+
+而绝大多数调用点的目标就是 varid：`json.scm` 的 84 条 `call` 里 **82 条是 varid 目标**（`Table.get(101)`、`String.length(50)` 等）。于是每个这样的调用在抽象栈上虚增 `+argc`；一旦出现在循环体里，回边的净效应变正，深度逐圈上涨 → 撞上 `depth > icount + 16` 的硬截断 → 上限本身又变成放大器（每个 iaddr 都可能出现 `icount` 个不同深度）→ DFS 状态数 `O(icount²)` → 工作栈按 4096→…→524,288 帧倍增。
+
+诊断实验：只把不可解析调用的 argc 当作一个固定值，`llm.scm`（icount 4460）压栈 967,337 → 4,363、工作栈峰值 8,947 → 7 帧；`json.scm` 236,347 → 2,090、8,658 → 7 帧。即 **8MB 与“重复压栈”无关，与“调用实参数缺失”直接相关**。
+
+### 2. 同一处还有两个次生缺陷
+
+- 目标可解析时用“被调方序言 store 数”当 argc：若调用点实参数 < 形参数（本方言对用户 λ 不做 arity 检查），会**低估**后继深度（不安全方向）；
+- `best_depth` 是“函数内相对深度”的孤立最大值，从不做“调用方深度 + 被调方深度”的加法（`doc/todo/stack_depth.md` §4.2-E1）。实测运行时 opstack 高水位：`json.scm` 静态 2165 / 运行 123，`syntax_torture.scm` 静态 307 / 运行 1003。也就是说 `opstack_depth` 本来就既高估又低估，只作为初始容量提示使用。
+
+### 3. 链接期把全部模块 AST 与源码一直持有到 merge 结束
+
+`am_link` 递归解析完所有模块后才开始拓扑合并；合并是逐个 importee 深拷贝进 `global_ast`，但旧实现把每个 importee 的 AST、`code`（wchar_t 源码）、tokens 都留到最后的 `linker_ctx_destroy`。峰值因此是 `Σ 全部模块 AST + Σ code + Σ tokens`，而不是 `global_ast + 单个模块`。`import_analysis` 里的 `am_parse` 还默认保留 tokens（批处理宿主对入口文件早已用 compact）。
+
+## 三、已实施内容
+
+### 1. B1：栈深分析结果饱和后立即收工（`src/am_compiler.c`）
+
+深度上限收敛为一个宏，并在 `global_max` 到达上限时结束本次搜索/整个分析：
+
+```c
+#define COMPILER_DEPTH_LIMIT(ctx) ((size_t)(ctx)->icount + 16)
+
+        if (depth > COMPILER_DEPTH_LIMIT(ctx)) continue;
+        ...
+        if (depth > *global_max) *global_max = depth;
+        // 结果已饱和：立刻结束本次搜索（返回值与跑满全程逐位相同）
+        if (*global_max >= COMPILER_DEPTH_LIMIT(ctx)) return 0;
+
+    for (size_t i = 0; i < entry_count; i++) {
+        if (global_max >= COMPILER_DEPTH_LIMIT(ctx)) break;   // 其余入口不可能更高
+        ...
+```
+
+依据：单条指令净效应最大 +1，任何超过上限的路径必先经过“恰好等于上限”的状态，故饱和后不可能再算出更大的值——**返回的 `opstack_depth` 与旧实现逐位一致**，只砍掉不影响返回值的探索。收益集中在“多入口 + 已饱和”的模块（`llm.scm` 压栈 967,337 → 76,218、工作栈峰值 8,947 → 4,475 帧）；对单入口的深循环无能为力（见遗留）。
+
+### 2. B2：调用点 argc 侧表（`include/am_compiler.h` / `src/am_compiler.c`）
+
+编译器新增与 ilcode 平行的侧表：
+
+```c
+// am_compiler_ctx_t
+uint8_t *call_argc;   // 与 ilcode 平行：0..254 = 该 call/tailcall 的实参数；0xFF = 未知
+
+// am_compiler.c
+#define AM_COMPILER_CALL_ARGC_UNKNOWN (0xFFu)
+#define AM_COMPILER_CALL_ARGC_MAX     (254u)
+```
+
+- `compiler_ensure_ilcode_capacity` 与 `ilcode_posflags` 同步扩容，新槽位 `memset` 成“未知”；
+- `emit_instruction` 每发射一条指令先把该槽位置“未知”（peephole 回退 `icount` 复用槽位时不残留）；
+- 4 个 `call` 发射点登记实参数：普通应用（`node->length - 1`）、call/cc 的 thunk（1）、顶层 thunk（0）；`tailcall` 一并登记（分析不用，留给后续）；
+- `compiler_optimize_ilcode` 的原地压缩循环同步搬运侧表；
+- DFS 的 `call` 分支优先读侧表，未登记才退回“被调方序言 store 数”，再不可得退回保守 0：
+
+```c
+size_t argc = 0; int has_argc = 0;
+if (ctx->call_argc && ctx->call_argc[iaddr] != AM_COMPILER_CALL_ARGC_UNKNOWN) {
+    argc = ctx->call_argc[iaddr]; has_argc = 1;
+}
+if (!has_argc) { /* label/iaddr 目标：按被调方序言 store 数估计 */ }
+if (has_argc) cont_depth = (next_depth > argc) ? (next_depth - argc + 1) : 1;
+```
+
+- `compiler_stack_effect` 补登记槽位指令（`load_slot +1`、`store_slot/set_slot -1`、`call_slot/tailcall_slot 0`）：这些指令只在帧分析之后出现，当前流水线不会命中，但避免将来调整后落入 `default` 被静默按 0 估计；
+- 代价：每指令 1 字节（markdown 34k 指令 = 34KB）；
+- 语义：未登记 = 只降精度不更改正确性；IL 字节不变，只有模块 dump 头里的 `opstack_depth` 数值变小（它只是初始容量提示，运行时 `am_process_push_operand` 会按需 2 倍扩容；续体恢复比较的是进程当前容量，只增不减，`fork`/`System.eval` 子进程继承父容量）。
+
+### 3. C1：被 import 模块紧凑解析并即时释放源码缓冲区（`am_linker.h/.c`、`main.c`、`am_native_System.c`）
+
+新增带解析选项的入口，信息损失由调用方显式选择：
+
+```c
+am_ast_t *am_link(am_ast_t *main_ast, wchar_t *base_dir,
+                  am_linker_read_source_fn read_source, void *user_data);      // = AM_PARSE_DEFAULT
+am_ast_t *am_link_ex(am_ast_t *main_ast, wchar_t *base_dir,
+                     am_linker_read_source_fn read_source, void *user_data,
+                     uint32_t parse_flags);
+```
+
+`import_analysis` 改为 `am_parse_ex(..., ctx->parse_flags)`，并在**未保留 tokens** 时立即释放源码缓冲区：
+
+```c
+if (current_ast->tokens == NULL) {   // 紧凑解析：AST 内字符串均为独立副本
+    am_free(ctx->alloc, code);
+    current_ast->code = NULL;
+    code = NULL;
+}
+```
+
+接线：`main.c` 批处理 CLI 让 import 与入口文件共用同一 `parse_flags`（`AM_KEEP_PARSE_DEBUG=1` 时仍走完整路径）；`System.eval` 用 `AM_PARSE_COMPACT`；REPL 仍用 `am_link`（DEFAULT，保留 tokens，高亮/调试信息不丢）。
+
+### 4. C2：模块合并后立即销毁 importee AST（`src/am_linker.c`）
+
+`am_ast_merge` 对 importee 是深拷贝（节点/词表/文本/strindex 全量复制、handle 全量重映射），合并完成后该 AST 不再被引用，于是逐模块 merge 后立即销毁：
+
+```c
+if (importee && importee != global_ast && importee != ctx->main_ast) {
+    am_ast_destroy(importee);
+    ctx->ALLAST[importee_index] = NULL;
+    if (ctx->codes[importee_index]) {
+        am_free(ctx->alloc, ctx->codes[importee_index]);
+        ctx->codes[importee_index] = NULL;
+    }
+}
+```
+
+护栏：不销毁 `main_ast`（宿主所有）与 `global_ast` 自身；销毁后置空槽位，避免 `linker_ctx_destroy` 二次释放；merge 失败路径不变（该 importee 尚未销毁，交由 `ctx_destroy` 收尾）。importee 本就在 `am_link` 返回前被销毁、对外不可观测，因此无需 flag。
+
+### 5. 自检开关 `-DAM_COMPILER_VERIFY_ARGC`（`src/am_compiler.c`）
+
+分析入口全量核对侧表，`#ifdef` 关闭时不生成任何代码：① 未登记的 call/tailcall 点（合法，只统计）；② label/iaddr 目标的登记值应与被调方序言 `store` 串长度一致（不一致多为“实参数 ≠ 形参数”的合法程序，故只告警不 abort）。现有回归用例上启用该开关应**无任何输出**。
+
+## 四、实测收益
+
+同一机器、绑核 CPU 3；编译期峰值用“编译后即退出”的探针（`STOP_AFTER_COMPILE`）测进程 RSS；链接期峰值在 merge 循环内逐次采样 VM 池 `vm_used`；端到端为 9 次中位数。
+
+### 4.1 栈深分析内部计数（基线 → 当前）
+
+| 用例（icount） | 压栈 | 工作栈峰值 | 返回深度 |
+|---|---|---|---|
+| `json.scm` (2149) | 236,347 → **2,210** | 8,658 → **13 帧** | 2165 → 6 |
+| `llm.scm` (4460) | 967,337 → **4,514** | 8,947 → **12 帧** | 4476 → 7 |
+| `linalg.scm` (1736) | 512,028 → **1,760** | 1,754 → **8 帧** | 1752 → 8 |
+| 合成 md4000b（28,382 指令，热循环 + 多参 native） | 9,508,366 → **24,421** | **1,164,238 帧（33.5MB 容量）→ 42 帧** | 28,398 → 2 |
+
+### 4.2 编译+链接期峰值 RSS
+
+| 用例 | 基线 | 当前 | 变化 |
+|---|---:|---:|---:|
+| md4000b | 62,040 KB | **12,312 KB** | **−49.7MB（−80%）** |
+| `llm.scm`（3 模块） | 40,892 KB | 30,564 KB | −10.3MB（−25%） |
+| `test.scm`（20 模块） | 9,524 KB | 6,788 KB | −2.7MB（−29%） |
+| `big_int.scm`（2） | 4,100 KB | 3,900 KB | −0.2MB |
+| `calculator.scm`（2） | 4,284 KB | 3,888 KB | −0.4MB |
+| f10000（单模块、无饱和） | 28,348 KB | 28,324 KB | 0 |
+
+### 4.3 链接期峰值 VM 用量（逐次 merge 采样）
+
+| 用例（模块数） | 基线 | C1 | C1+C2 |
+|---|---:|---:|---:|
+| `test.scm`（20） | 7.27MB | 4.32MB | **2.69MB（累计 −63%）** |
+| `big_int.scm`（2） | 1.23MB | 0.71MB | **0.62MB（−50%）** |
+| `shudu.scm`（2） | 0.95MB | 0.60MB | 0.60MB |
+| `calculator.scm`（2） | 1.03MB | 0.68MB | 0.68MB |
+| `llm.scm`（3） | 29.70MB | 23.17MB | 22.93MB（−23%） |
+
+单 importee 的 app（calculator/shudu）C2 无额外收益：峰值落在“最后一次 merge 的瞬时”（global + importee + 映射表），符合预期；`llm.scm` 释放后回落到 11.89MB。
+
+### 4.4 端到端（中位数，9 次）
+
+墙钟逐项持平（json 280ms、linalg 100→90ms、test.scm 1670ms、llm 15.4s 为 native 推理主导、f1000/3000/10000 为 10/30/110ms）；RSS：`llm` 145.1→**134.5MB**、`test.scm` 36.8→35.0MB、`big_int` 4.78→4.37MB、`calculator` 4.85→4.54MB、其余持平。
+
+## 五、回归与正确性验证
+
+| 检查项 | 结果 |
+|---|---|
+| `testall.sh` / `testall_amalg.sh` | 退出 0；47 个用例的 PASS/FAIL 汇总行与基线**逐行一致** |
+| `testall_errors.sh` | `COMPILE-ERROR PASS: 20  FAIL: 0` |
+| `testall_py.sh` | `TOTAL PASS: 52  FAIL: 0` |
+| 差异集合 | 与“同一二进制连跑两次”的噪声集合完全相同（`llm`/`mlp`/`test` 随机、`test_eval` 时间戳、`linalg` 计时；另加 `test_gc_watermark`/`test_strindex_weak` 两个打印原始 memstat 的用例，数值随初始 opstack 容量变化，PASS 断言全过） |
+| IL dump（8 个代表性用例） | **逐字节不变**（B1/B2 前后），执行语义不可能改变 |
+| 运行时 opstack 高水位 | 逐项相同（`json` 123 / `test` 503 / `syntax_torture` 1003 / `test_gc_watermark` 6 …） |
+| `opstack_depth` 输出 | B1 前后逐项一致；B2 后按设计变小（仅初始容量提示） |
+| ASan | B2 复跑 10 例、C1 8 例、C2 13 例（含 20 模块 `test.scm`、native 密集 `llm`/`mlp`、macro/eval），0 报告 |
+| `call_argc` 自检 | 72 个 `test/*.scm` + 合成用例：未登记 0、与序言不等 0 |
+| 脏数据检查 | C2 依赖“merge 是深拷贝”这一不变量，由 ASan 的隔离区覆盖（任何对已释放 importee 的读取都会报告） |
+
+## 六、遗留与下一步
+
+1. **B1 不是 8MB 的解**：它只消除“饱和后仍继续探索”的重复代价；单入口深循环在到达上限前就已把工作栈撑到 `O(迭代×分支)` 帧。真正的解是 B2（精确 argc 让循环净效应归零，不再产生“逐圈更深”的重访）。两者互补，都保留。
+2. **`opstack_depth` 仍不是全局上界**：跨函数不组合（`doc/todo/stack_depth.md` §4.2-E1）。B2 让它对“单个函数区间”精确，跨函数峰值仍靠运行时扩容兜底。后续按 §5.3/§5.4 做调用图组合与 `loop_carried_growth` 标志，届时该字段才第一次成为真正的上界。
+3. **C 之后的新峰值**：`am_ast_merge` 的瞬时结构（`node_ctx.entries` 16B/节点 + symbol/var/handle 三张 `am_map` + bodies 数组）。下一步可做稠密/排序数组映射、增量收集，或接管 importee 节点（改动较大）。
+4. **下游接线**：批处理宿主必须改调 `am_link_ex(..., NULL, AM_PARSE_COMPACT)` 才能拿到 C1 的链接期收益（`am_link` 默认无信息损失）；`MB_ILCACHE_ABI` 不需要 bump（IL 字节不变，只有 dump 头里的容量提示值变化）。
+5. **测量口径**：`linked`/`compiled` 这类“阶段返回后”的采样看不到 C 的收益（importee 早已销毁）；比较链接期峰值要在 merge 循环内采样。本轮所有脚手架（合成用例生成器、`STOP_AFTER_COMPILE` 探针、打包基准脚本）留在 `/tmp`，未入库。
+6. 本轮未改模块磁盘格式（`MODULE_VERSION` 不变）、未改 VM 指令语义；`doc/AGENTS.md` 已补记 `call_argc` 侧表、`am_link_ex` 的解析口径与 `AM_COMPILER_VERIFY_ARGC` 自检开关。
