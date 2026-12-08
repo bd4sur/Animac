@@ -361,9 +361,14 @@ static int32_t while_tag_stack_pop(am_compiler_ctx_t *ctx) {
 // 功能说明：向am_compiler_ctx_t的ilcode中，增加一个am_instruction_t，并更新icount。
 // 实现说明：成功返回0；失败返回-1
 #define AM_ILCODE_POSFLAG_TARGET (0x01) // 该 iaddr 是跳转目标
+// call_argc 侧表的“未知”哨兵：分析遇到未知时退回保守估计（与旧行为等价）。
+#define AM_COMPILER_CALL_ARGC_UNKNOWN (0xFFu)
+// call_argc 可记录的最大实参数（0..254；超过即按未知处理）。
+#define AM_COMPILER_CALL_ARGC_MAX (254u)
 
-// 确保 ilcode 与其平行位置标志数组的容量至少为 need（两者同步扩容）。
-// 说明：位置标志用于 peephole 的保护——跳转目标处的指令不得被删除。
+// 确保 ilcode 与其平行数组（位置标志、调用点 argc）的容量至少为 need（同步扩容）。
+// 说明：位置标志用于 peephole 的保护——跳转目标处的指令不得被删除；
+//       call_argc 用于静态栈深分析还原每个调用点的实参数。
 static int32_t compiler_ensure_ilcode_capacity(am_compiler_ctx_t *ctx, am_iaddr_t need) {
     if (!ctx) return -1;
     if (ctx->ilcode_capacity >= need) return 0;
@@ -381,6 +386,13 @@ static int32_t compiler_ensure_ilcode_capacity(am_compiler_ctx_t *ctx, am_iaddr_
     if (!new_flags) return -1;
     ctx->ilcode_posflags = new_flags;
     memset(ctx->ilcode_posflags + ctx->ilcode_capacity, 0,
+           (size_t)(new_cap - ctx->ilcode_capacity) * sizeof(uint8_t));
+
+    uint8_t *new_argc = (uint8_t *)am_realloc(
+        ctx->ast->alloc, ctx->call_argc, (size_t)new_cap * sizeof(uint8_t));
+    if (!new_argc) return -1;
+    ctx->call_argc = new_argc;
+    memset(ctx->call_argc + ctx->ilcode_capacity, AM_COMPILER_CALL_ARGC_UNKNOWN,
            (size_t)(new_cap - ctx->ilcode_capacity) * sizeof(uint8_t));
 
     ctx->ilcode_capacity = new_cap;
@@ -411,8 +423,21 @@ static int32_t emit_instruction(am_compiler_ctx_t *ctx, uint32_t opcode, am_valu
 
     ctx->ilcode[ctx->icount].opcode = opcode;
     ctx->ilcode[ctx->icount].operand = operand;
+    // 每个槽位先置为“未知”：peephole 回退 icount 后复用槽位时不会残留上一条指令的 argc。
+    ctx->call_argc[ctx->icount] = (uint8_t)AM_COMPILER_CALL_ARGC_UNKNOWN;
     ctx->icount++;
     return 0;
+}
+
+
+// 记录“刚发射的那条 call/tailcall 指令”的实参数（供静态栈深分析使用）。
+// 说明：必须在对应的 emit_instruction 之后立即调用（写入 iaddr = icount-1 的侧表项）。
+//       未登记的调用点在分析阶段按“未知”处理，退回旧的保守估计，不会错。（安全性优先级高于精度）
+static void compiler_note_call_argc(am_compiler_ctx_t *ctx, size_t argc) {
+    if (!ctx || !ctx->call_argc || ctx->icount == 0) return;
+    ctx->call_argc[ctx->icount - 1] = (argc <= AM_COMPILER_CALL_ARGC_MAX)
+                                          ? (uint8_t)argc
+                                          : (uint8_t)AM_COMPILER_CALL_ARGC_UNKNOWN;
 }
 
 
@@ -908,6 +933,8 @@ static int32_t compile_application(am_compiler_ctx_t *ctx, am_handle_t handle, i
         else {
             return -1;
         }
+        // 记录调用点实参数：静态栈深分析据此把后继深度算成 d - argc + 1（含变量/native 目标）。
+        compiler_note_call_argc(ctx, node->length - 1);
 
         if (drop && call_opcode == AM_VM_OP_call) {
             return emit_instruction(ctx, AM_VM_OP_pop, AM_VALUE_UNDEFINED);
@@ -998,7 +1025,7 @@ static int32_t compile_callcc(am_compiler_ctx_t *ctx, am_handle_t handle) {
     // load cont_varid
     if (emit_instruction(ctx, AM_VM_OP_load, cont_idx) != 0) return -1;
 
-    // 调用thunk
+    // 调用thunk（实参恰为 1 个：刚捕获的续体）
     if (am_value_is_handle(thunk) && compiler_node_kind(ctx, am_value_to_handle(thunk)) == AM_COMPILER_NODE_KIND_LAMBDA) {
         if (emit_instruction(ctx, AM_VM_OP_call, am_compiler_make_label(ctx, thunk)) != 0) return -1;
     }
@@ -1008,6 +1035,7 @@ static int32_t compile_callcc(am_compiler_ctx_t *ctx, am_handle_t handle) {
     else {
         return -1;
     }
+    compiler_note_call_argc(ctx, 1);
 
     // 续体返回点标签
     am_value_t cont_label = am_compiler_make_label(ctx, cont_idx);
@@ -1496,6 +1524,13 @@ static int32_t compiler_stack_effect(am_compiler_ctx_t *ctx, am_iaddr_t iaddr) {
         case AM_VM_OP_swap:        return 0;
         case AM_VM_OP_set:         return -1;
         case AM_VM_OP_call:        return 0;
+        // 槽位寻址指令只在帧分析（am_frame_analysis）之后出现，而栈深分析在其之前运行，
+        // 正常情况下不会命中；这里显式登记实际效应，避免将来流水线调整后落入 default 被静默按 0 估计。
+        case AM_VM_OP_load_slot:   return 1;
+        case AM_VM_OP_store_slot:  return -1;
+        case AM_VM_OP_set_slot:    return -1;
+        case AM_VM_OP_call_slot:   return 0;
+        case AM_VM_OP_tailcall_slot: return 0;
         case AM_VM_OP_callnative:  return 0;
         case AM_VM_OP_tailcall:    return 0;
         case AM_VM_OP_return:      return 0;
@@ -1611,8 +1646,8 @@ typedef struct {
 
 // DFS 深度的硬上限：净压栈的回边（循环携栈增长，或多参 native 调用被保守估计时）
 // 会让抽象深度无界增长，超过该上限即停止跟随该路径。
-// 由于单条指令的净效应最大为 +1，任何超过上限的路径必然先经过“恰好等于上限”的状态，
-// 因此“global_max 达到上限”等价于“本次分析的结果已经饱和”：之后不可能算出更大的值。
+// 由于单条指令的净效应最大为 +1，任何超过上限的路径必然先经过"恰好等于上限"的状态，
+// 因此"global_max 达到上限"等价于"本次分析的结果已经饱和"：之后不可能算出更大的值。
 // 见 compiler_depth_search 中的饱和提前返回：它只砍掉不影响返回值的探索。
 #define COMPILER_DEPTH_LIMIT(ctx) ((size_t)(ctx)->icount + 16)
 
@@ -1659,7 +1694,7 @@ static int32_t compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, s
         best_depth[iaddr] = depth;
         if (depth > *global_max) *global_max = depth;
 
-        // 结果已饱和：立刻结束本次搜索。返回的 global_max 与“跑满全程”完全一致，
+        // 结果已饱和：立刻结束本次搜索。返回的 global_max 与"跑满全程"完全一致，
         // 但避免继续把工作栈撑到 O(icount × 上限) 帧（曾使 34k 指令的 markdown
         // 需求 8MB 连续块）。饱和判定必须是 >=（深度每步最多 +1，到达上限即封顶）。
         if (*global_max >= COMPILER_DEPTH_LIMIT(ctx)) return 0;
@@ -1698,26 +1733,39 @@ static int32_t compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, s
                 DEPTH_PUSH(iaddr + 1, next_depth);
                 break;
             }
-            case AM_VM_OP_call: {
+            case AM_VM_OP_call:
+            case AM_VM_OP_call_slot: {
                 // 不进入被调用函数。单值纪律下任何函数返回恰好 1 个值（net ≡ 1），
                 // 故 call 的后继深度 = 调用点深度 - argc + 1。
-                // 对 label/iaddr 可解析的直接调用，argc 由被调方序言的 store 串长度精确读出；
-                // 不可解析的间接调用（变量目标、native）保守按效应 0 处理。
+                // argc 优先取自发射时登记的侧表（对所有目标形态都精确，含变量/native）；
+                // 侧表未登记时，对 label/iaddr 可解析的直接调用，用被调方序言的 store 串长度估计；
+                // 两者都不可得时退回效应 0（与历史行为等价，保守）。
                 size_t cont_depth = next_depth;
-                am_value_t target_op = ctx->ilcode[iaddr].operand;
-                am_iaddr_t target = SIZE_MAX;
-                if (am_value_is_label(target_op)) {
-                    target = am_compiler_parse_label_to_iaddr(ctx, target_op);
+                size_t argc = 0;
+                int has_argc = 0;
+                if (ctx->call_argc && iaddr < ctx->icount &&
+                    ctx->call_argc[iaddr] != AM_COMPILER_CALL_ARGC_UNKNOWN) {
+                    argc = (size_t)ctx->call_argc[iaddr];
+                    has_argc = 1;
                 }
-                else if (am_value_is_iaddr(target_op)) {
-                    target = am_value_to_iaddr(target_op);
-                }
-                if (target != SIZE_MAX && target < ctx->icount) {
-                    size_t argc = 0;
-                    for (am_iaddr_t j = target; j < ctx->icount &&
-                         ctx->ilcode[j].opcode == AM_VM_OP_store; j++) {
-                        argc++;
+                if (!has_argc) {
+                    am_value_t target_op = ctx->ilcode[iaddr].operand;
+                    am_iaddr_t target = SIZE_MAX;
+                    if (am_value_is_label(target_op)) {
+                        target = am_compiler_parse_label_to_iaddr(ctx, target_op);
                     }
+                    else if (am_value_is_iaddr(target_op)) {
+                        target = am_value_to_iaddr(target_op);
+                    }
+                    if (target != SIZE_MAX && target < ctx->icount) {
+                        for (am_iaddr_t j = target; j < ctx->icount &&
+                             ctx->ilcode[j].opcode == AM_VM_OP_store; j++) {
+                            argc++;
+                        }
+                        has_argc = 1;
+                    }
+                }
+                if (has_argc) {
                     cont_depth = (next_depth > argc) ? (next_depth - argc + 1) : 1;
                 }
                 DEPTH_PUSH(iaddr + 1, cont_depth);
@@ -1736,7 +1784,8 @@ static int32_t compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, s
                 // 尾调用不返回，停止当前路径
                 break;
             }
-            case AM_VM_OP_tailcall: {
+            case AM_VM_OP_tailcall:
+            case AM_VM_OP_tailcall_slot: {
                 // 尾调用不返回，停止当前路径
                 break;
             }
@@ -1933,12 +1982,13 @@ static int32_t compiler_optimize_ilcode(am_compiler_ctx_t *ctx) {
         return 0;
     }
 
-    // 原地压缩 ilcode / posflags。
+    // 原地压缩 ilcode / posflags / call_argc。
     size_t w = 0;
     for (size_t i = 0; i < old_count; i++) {
         if (!keep[i]) continue;
         ctx->ilcode[w] = ctx->ilcode[i];
         ctx->ilcode_posflags[w] = ctx->ilcode_posflags[i];
+        ctx->call_argc[w] = ctx->call_argc[i];
         w++;
     }
     ctx->icount = (am_iaddr_t)new_count;
@@ -1990,6 +2040,8 @@ int32_t am_compile_all(am_compiler_ctx_t *ctx) {
                         am_compiler_make_label(ctx, am_make_value_of_handle(top_lambda))) != 0) {
         return -1;
     }
+    // 顶层 thunk 不带参数（进入后由 halt/goto 结束）。
+    compiler_note_call_argc(ctx, 0);
     // ret 为 0 时程序结束使用 halt；否则跳转到返回目标
     if (ctx->ret > 0) {
         if (emit_instruction(ctx, AM_VM_OP_goto, am_make_value_of_iaddr(ctx->ret)) != 0) return -1;
@@ -2139,6 +2191,7 @@ void am_compiler_ctx_destroy(am_compiler_ctx_t *ctx) {
 
     if (ctx->ilcode) am_free(alloc, ctx->ilcode);
     if (ctx->ilcode_posflags) am_free(alloc, ctx->ilcode_posflags);
+    if (ctx->call_argc) am_free(alloc, ctx->call_argc);
     if (ctx->lambda_regions) am_free(alloc, ctx->lambda_regions);
     if (ctx->value_label_mapping) am_map_destroy(alloc, ctx->value_label_mapping);
     if (ctx->label_iaddr) am_free(alloc, ctx->label_iaddr);

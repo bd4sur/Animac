@@ -34,6 +34,12 @@ typedef struct am_compiler_ctx_t {
     // label -> iaddr 直接数组索引：label id 由 label_counter 连续生成，比通用 map 更快
     am_iaddr_t *label_iaddr;
     size_t label_iaddr_capacity;
+    // 【P0】与 ilcode 平行的“调用点实参数”侧表（长度 = ilcode_capacity）：
+    // 0..254 = 该 call/tailcall 的实参数；0xFF = 未知。
+    // 用途：静态栈深分析必须按“后继深度 = 调用点深度 - argc + 1”推进；
+    // 而 argc 在 ilcode 层（尤其是变量/native 目标）无法反推，故在发射时记录。
+    // 见 src/am_compiler.c 的 compiler_note_call_argc / AM_COMPILER_CALL_ARGC_UNKNOWN。
+    uint8_t *call_argc;
     am_list_t *while_tag_stack; // while块的标签跟踪栈：用于处理break/continue
     size_t unique_id_counter; // 用于生成唯一枚举值的计数器
     // 【P1】λ 代码区间记录：掌握编译期就知道的每一个 λ 的指令区间（帧分析的输入）
