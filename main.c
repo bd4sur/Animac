@@ -187,7 +187,8 @@ static void test_runtime_load_from_wstring(wchar_t *code, char *path) {
     // printf("\033[1m=== 语法高亮输出 ===\033[0m\n");
     // am_print_highlighted(code, ast->tokens, ast->token_count);
 
-    am_ast_t *linked = am_link(ast, base_dir_w, am_host_read_source_from_file, NULL);
+    // import 模块与入口文件采用同一解析口径：批处理下同为 compact（不保留 tokens 与源码缓冲区）。
+    am_ast_t *linked = am_link_ex(ast, base_dir_w, am_host_read_source_from_file, NULL, parse_flags);
     assert(linked != NULL);
 
     // printf("=== AST ===\n");

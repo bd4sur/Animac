@@ -33,6 +33,7 @@ struct am_linker_ctx_t {
     wchar_t *base_dir;               // 基准工作目录
     am_linker_read_source_fn read_source;  // 模块源码读取回调（由调用方注入）
     void *read_source_user_data;     // 透传给 read_source 的上下文指针
+    uint32_t parse_flags;            // 被 import 模块的解析选项（AM_PARSE_*）
 };
 
 
@@ -142,7 +143,8 @@ static void import_analysis_dep_iter_cb(am_value_t key, am_value_t value, void *
 
 // 创建链接器上下文。成功返回指针；失败返回 NULL。
 static am_linker_ctx_t *linker_ctx_create(am_allocator_t *alloc, am_ast_t *main_ast, wchar_t *base_dir,
-                                          am_linker_read_source_fn read_source, void *user_data) {
+                                          am_linker_read_source_fn read_source, void *user_data,
+                                          uint32_t parse_flags) {
     if (!alloc || !main_ast || !read_source) return NULL;
 
     am_linker_ctx_t *ctx = (am_linker_ctx_t *)am_malloc(alloc, sizeof(am_linker_ctx_t));
@@ -153,6 +155,7 @@ static am_linker_ctx_t *linker_ctx_create(am_allocator_t *alloc, am_ast_t *main_
     ctx->base_dir = base_dir;
     ctx->read_source = read_source;
     ctx->read_source_user_data = user_data;
+    ctx->parse_flags = parse_flags;
     ctx->edge_num = 0;
     ctx->module_counter = 0;
 
@@ -259,11 +262,20 @@ static int32_t import_analysis(am_linker_ctx_t *ctx, wchar_t *importee_path, siz
             code[pos] = L'\0';
             am_free(ctx->alloc, raw_code);
 
-            current_ast = am_parse(ctx->alloc, code, path_copy, 0);
+            current_ast = am_parse_ex(ctx->alloc, code, path_copy, 0, ctx->parse_flags);
             if (!current_ast) {
                 am_free(ctx->alloc, code);
                 am_free(ctx->alloc, path_copy);
                 return -1;
+            }
+
+            // 紧凑解析（未保留 tokens）时，源码缓冲区只服务于解析期：AST 内的字符串/词表
+            // 均为独立副本，解析结束即可释放，否则全部模块的源码要一直留到链接结束（峰值内存）。
+            // 保留 tokens 的模式下必须保持 code 存活（token 的 index/length 指向它）。
+            if (current_ast->tokens == NULL) {
+                am_free(ctx->alloc, code);
+                current_ast->code = NULL;
+                code = NULL;
             }
 
             ctx->ALLAST[current_module_index] = current_ast;
@@ -616,16 +628,27 @@ static int32_t linker_mark_all_nodes_static(am_ast_t *ast) {
 // 链接器入口
 // ===============================================================================
 
-// 功能描述：链接器入口。从 main_ast 出发，递归解析所有依赖模块，按拓扑顺序合并成一个大 AST。
-// 参数说明：main_ast 为引用根模块的 AST；base_dir 为基准工作目录（用于解析相对路径 import）；
-//          read_source 为模块源码读取回调（不可为 NULL）；user_data 透传给 read_source。
-// 返回值：  成功返回链接后的 AST（即基于 main_ast 修改后的 AST）；失败返回 NULL。
+// 功能描述：链接器入口（保留被 import 模块的 tokens 与源码缓冲区，无信息损失）。
 am_ast_t *am_link(am_ast_t *main_ast, wchar_t *base_dir,
                   am_linker_read_source_fn read_source, void *user_data) {
+    return am_link_ex(main_ast, base_dir, read_source, user_data, AM_PARSE_DEFAULT);
+}
+
+
+// 功能描述：带解析选项的链接器入口。从 main_ast 出发，递归解析所有依赖模块，按拓扑顺序合并成一个大 AST。
+// 参数说明：main_ast 为引用根模块的 AST；base_dir 为基准工作目录（用于解析相对路径 import）；
+//          read_source 为模块源码读取回调（不可为 NULL）；user_data 透传给 read_source；
+//          parse_flags 为被 import 模块的解析选项（AM_PARSE_*）。
+// 返回值：  成功返回链接后的 AST（即基于 main_ast 修改后的 AST）；失败返回 NULL。
+// 实现说明：parse_flags 不含 AM_PARSE_KEEP_TOKENS 时，被 import 模块解析完即释放源码缓冲区
+//          （见 import_analysis），这是调用方显式选择的信息损失（源码/词法信息不可再追溯）。
+am_ast_t *am_link_ex(am_ast_t *main_ast, wchar_t *base_dir,
+                     am_linker_read_source_fn read_source, void *user_data,
+                     uint32_t parse_flags) {
     if (!main_ast || !main_ast->alloc || !main_ast->absolute_path || !read_source) return NULL;
 
     am_linker_ctx_t *ctx = linker_ctx_create(main_ast->alloc, main_ast, base_dir,
-                                             read_source, user_data);
+                                             read_source, user_data, parse_flags);
     if (!ctx) return NULL;
 
     // 递归解析所有依赖模块
