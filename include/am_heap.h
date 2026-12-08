@@ -92,6 +92,10 @@ am_value_t am_heap_get(am_allocator_t *container_alloc, am_allocator_t *obj_allo
 
 int32_t am_heap_set(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, am_handle_t handle, am_value_t value); // 不扩容，且set前检查把柄有效性
 
+// 与 am_heap_set 相同，但不释放旧值。用于调用者已经把旧对象转移/释放的场景
+// （例如 list/scope 扩容后旧对象已由 resize 内部释放），避免二次释放。
+int32_t am_heap_set_no_free(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, am_handle_t handle, am_value_t value);
+
 
 
 

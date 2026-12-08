@@ -7510,3 +7510,133 @@ N=8000 总体约 **122×**；compile 约 **300×**，parse 约 **76×**。每翻
 - 新指令栈效应：`call_dyn` 净 `-argc`（target 也被消费），`tailcall_dyn` 不返回；
 - `AM_FRAME_FLAG_TEMP` 仍保留用于兼容历史形态，但当前编译器不再生成 η 临时 λ；
 - 语句位置的 `write` 等残留参数仍按 `compiler_statement_builtin_residue` 弹出，只是不再补 `#undefined`。
+
+# 2026-12-08 编译期空间专项优化（第一批）
+
+## 一、背景与审计结论
+
+基准报告显示 10k 顶层函数编译墙钟 3.5s、RSS 约 79MB，`perf` 归因于 `am_heap_deep_dump` 的 `memmove`。本轮先做三件事：
+
+1. 在 `/tmp` 的 HEAD 源码副本上做阶段级插桩：`VmRSS/VmHWM`、VM `used/peak/live`、块尺寸直方图、AST 类型 census、模块 dump 区段字节；
+2. 用 1k/3k/5k/10k 顶层函数（`(define fN (lambda (x) (+ x N)))` + 各调用一次）复现规模扩展；
+3. 用 94 字符深路径对照，验证变量换名对路径长度的敏感性。
+
+关键发现：
+
+- 10k 短路径：VM 峰值 39.9MB、编译存活 29.3MB、整进程峰值 RSS 64.9MB、dump 3.42MB；dump 的“计算大小 + 写 buffer”共约 3.5s。
+- 同一 10k 源码放到 94 字符路径：`var_vocab` 3.64MB → 11.32MB，dump 3.42MB → 5.35MB，整进程 RSS 64.9MB → 91.2MB。原因是每个 ARN 变量名都嵌入完整 `module_id`，并在 parse/dump/load/process 多次复制。
+- `am_heap_deep_dump` 每收集一条 entry 就 `am_realloc(entries, (count+1)*24)`；VM 分配器的 `vm_find_free_block/vm_find_large_block` 为选择“地址最高”的空闲块要完整扫描链表，二者叠加形成 O(n²)。
+- compact 解析暴露了三个原有内存正确性缺陷（见第三节），说明“只改布局”也必须用 malloc-backed ASAN 验证。
+
+## 二、已实施内容
+
+### 1. 模块深转储去 O(n²)（`src/am_heap.c`）
+
+`am_heap_deep_dump` 改为两遍：
+
+- 第一遍只统计需要转储的 entry（跳过 scope 与非指针值）；
+- 一次性 `am_malloc(count * sizeof(am_heap_entry_t))`；
+- 第二遍填充，`count > 1` 才 `qsort`。
+
+保留原有的按 handle 升序、偶数偏移、不动点迭代等磁盘格式约束，输出字节内容不变。
+
+### 2. 批处理 compact 解析（`include/am_parser.h` / `src/am_parser.c`）
+
+新增：
+
+```c
+#define AM_PARSE_KEEP_TOKENS          ((uint32_t)0x1)
+#define AM_PARSE_KEEP_NODE_TOKEN_MAP  ((uint32_t)0x2)
+#define AM_PARSE_DEFAULT              (AM_PARSE_KEEP_TOKENS | AM_PARSE_KEEP_NODE_TOKEN_MAP)
+#define AM_PARSE_COMPACT              ((uint32_t)0x0)
+
+am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code,
+                      wchar_t *absolute_path, int32_t is_keep_free, uint32_t flags);
+```
+
+- `am_parse` 保持不变，等价于 `AM_PARSE_DEFAULT`；REPL/高亮/调试不受影响。
+- compact 模式在解析成功后 `am_free(tokens)`，并置 `ast->tokens=NULL`、`token_count=0`；同时不建立 `node_token_mapping`（map 保持空表）。
+- `main.c` 批处理 CLI、`System.exec`、`System.eval` 使用 compact；`AM_KEEP_PARSE_DEBUG=1` 可让 CLI 强制走完整路径。
+
+### 3. token 数组收缩（`src/am_parser.c`）
+
+词法分析使用几何扩容（初值上限 16384），10k 负载最终到 262,144 槽位，但实际只有 190,007 token。词法结束后按实际数量 `realloc` 收缩一次；失败保留原数组。10k 少占约 2.9MB。
+
+### 4. λ scope 初始容量 16→4（`src/am_parser.c` / `src/am_macro.c`）
+
+每个 λ 的 scope 从 16 个 binding 槽位改为 4；顶层大 scope 仍由 `am_scope_add_var` 的几何扩容处理。10k λ 少占约 2.9MB 瞬态内存。
+
+### 5. heap metadata 惰性化（`src/am_heap.c`）
+
+`am_heap_create` 不再创建 `metadata` map（`am_heap_set/get_metadata` 仍是 TODO）。`am_heap_dump/load` 对 `metadata==NULL` 的既有分支继续生效。
+
+## 三、顺带修复的正确性缺陷
+
+### 1. `macro_list_from_handle` 把 WString 当 List（`src/am_macro.c`）
+
+原实现从 handle 取到任意指针对象后直接强转 `am_list_t*` 并读 `lst->type`。字符串字面量的 handle 也走这条路径，造成越界读；在 compact 布局下 `test/syntax_torture.scm` 把字符串内容误当子节点递归展开，栈深 38k+ 后挂死。
+
+修复：先检查 `obj->type == AM_OBJECT_TYPE_LIST`，否则返回 NULL。
+
+### 2. resize 后二次释放（parser / ast / macro / runtime / native Table）
+
+`am_list_resize`、`am_scope_resize`、`am_map_resize` 都会先用新对象替换并释放旧对象；但 heap slot 仍指向旧对象，随后 `am_heap_set` 会再次释放旧指针。VM 池分配器用 used 标志吞掉了 double-free，换成 host 分配器或旧块被复用时就会破坏活对象。
+
+新增 `am_heap_set_no_free`，并替换所有“旧对象已由 resize 释放”的调用点：
+
+- `src/am_parser.c`：list/lambda/scope 扩容回写；
+- `src/am_ast.c`：模块合并后顶层 lambda 扩容；
+- `src/am_macro.c`：宏展开 list/scope 扩容；
+- `src/am_runtime.c`：`op_list_push` 原地扩容；
+- `src/am_native_Table.c`：`Table.set` 后 map 扩容。
+
+`am_heap_set` 的语义（释放旧指针值）保持不变，供“真正替换仍由 heap 持有的旧对象”使用。
+
+### 3. `String.parseNumber` use-after-free（`src/am_native_String.c`）
+
+原代码：
+
+```c
+double val = wcstod(buf, &endptr);
+am_free(proc->heap_alloc, buf);
+if (endptr == buf || *endptr != L'\0') { ... }  // endptr 指向已释放缓冲区
+```
+
+改为释放前先计算 `fully_parsed`，再释放并判断。
+
+## 四、实测收益（同一机器，`/usr/bin/time -f "%e %M"`，3 次代表值）
+
+| N 函数 | 基线墙钟 | 优化后墙钟 | 基线 RSS | 优化后 RSS | RSS 变化 |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 0.02s | 0.01s | 9.5MB | 8.5MB | −10.5% |
+| 3,000 | 0.09s | 0.04s | 21.1MB | 18.5MB | −12.3% |
+| 5,000 | 0.22s | 0.06s | 34.1MB | 28.6MB | −16.1% |
+| 10,000 | 4.25s | 0.15s | 64.8MB | 54.3MB | −16.2% |
+
+10k 函数：
+
+- 墙钟约 **28–30×** 加速（主要来自 dump O(n²) 修复）；
+- 模块 dump 3,418,830B → 3,118,627B（−8.8%，来自不再落盘 `node_token_mapping`）；
+- 峰值 RSS 64.9MB → 54.3MB。
+
+## 五、回归与 ASAN
+
+- `testall.sh`（47 用例）：退出 0，64 条 PASS/FAIL 汇总行与基线逐字一致；
+- `testall_errors.sh`：`COMPILE-ERROR PASS: 20  FAIL: 0`；
+- `testall_py.sh`：`TOTAL PASS: 52  FAIL: 0`；
+- `testall_amalg.sh`：退出 0，汇总行与基线一致；
+- 完整 diff 仅包含预期的 `Module dumped/compressed` 字节数变化与随机用例（shuffle/数独）输出差异；
+- 用 malloc-backed 分配器（每个对象一次系统 malloc，ASAN 可见）构建解析 harness 与运行时 harness，跑 `test/*.scm` 全量，compact/keep 两种解析模式均为 **0 个 ASAN 报告**；
+- REPL smoke：`letrec-syntax` 互递归宏返回 81；`AM_KEEP_PARSE_DEBUG=1` 下 `syntax_torture.scm` 140 PASS / 0 FAIL。
+
+## 六、遗留与下一步
+
+本轮只完成第一批“低风险结构优化”。收益更大的项仍在后面：
+
+1. scope 移出 AST 节点堆（当前 10k λ 仍产生 10k 个 heap entry/tombstone，使 table 容量从 65,536 涨到 131,072）；
+2. 结构化 varid 元数据，去掉带完整 `module_id` 的换名字符串（短路径 −3MB、长路径 −10MB 以上，并消除路径敏感性）；
+3. token 结构 40B→24B（parse 峰值再降约 3MB）；
+4. AST/debug sidecar + `am_code_t` 共享（execution image 只留 const pool；进程不再 deep-dump/deep-load 复制节点、ilcode、frames）；
+5. frame 稀疏化、`wstring` 4B/字符、流式 dump。
+
+约束：模块磁盘格式本轮未改（`MODULE_VERSION` 不变）；`node_token_mapping` 本来是可缺失区段，compact 模块加载仍走既有可选分支；`AM_KEEP_PARSE_DEBUG` 仅用于诊断，不是语言运行时配置。

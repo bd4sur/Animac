@@ -862,8 +862,8 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
         if (!new_lambda) {
             set_result = -1;
         } else if (new_lambda != importer_top_lambda_lst) {
-            if (am_heap_set(importer->alloc, importer->alloc, importer->nodes, importer_top_lambda,
-                            am_make_value_of_ptr((am_object_t *)new_lambda)) != 0) {
+            if (am_heap_set_no_free(importer->alloc, importer->alloc, importer->nodes, importer_top_lambda,
+                                    am_make_value_of_ptr((am_object_t *)new_lambda)) != 0) {
                 /* 扩容成功但 heap 更新失败：新 lambda 已不再被任何 handle 引用，
                  * 必须释放，否则会造成泄漏。 */
                 am_list_destroy(importer->alloc, new_lambda);

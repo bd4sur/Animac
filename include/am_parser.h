@@ -87,12 +87,25 @@ Analyser需要对AST做两趟扫描。分别是“词法作用域分析”和“
 ************/
 
 
+// 解析选项：默认保留 tokens 与节点→token 映射（REPL/调试/高亮需要）。
+// 批处理编译可在解析成功后立即丢弃这两项，以降低编译期常驻内存。
+#define AM_PARSE_KEEP_TOKENS          ((uint32_t)0x1)
+#define AM_PARSE_KEEP_NODE_TOKEN_MAP  ((uint32_t)0x2)
+#define AM_PARSE_DEFAULT              (AM_PARSE_KEEP_TOKENS | AM_PARSE_KEEP_NODE_TOKEN_MAP)
+#define AM_PARSE_COMPACT              ((uint32_t)0x0)
+
 // 语法分析器入口。
 // 输入：内存分配器 alloc、Scheme 源码 code、模块绝对路径 absolute_path、is_keep_free。
 //       当 is_keep_free 为 0 时，保留现有逻辑；为 1 时，在 alpha-renaming 阶段将“未定义变量”的 var_type 设为 AM_VAR_TYPE_GLOBAL_FREE。
 // 输出：解析得到的 AST；失败返回 NULL。
 // 说明：code 与 absolute_path 由调用者所有；tokens 由返回的 AST 所有，随 AST 销毁而释放。
 am_ast_t *am_parse(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path, int32_t is_keep_free);
+
+// 带选项的解析入口。flags 为 AM_PARSE_* 的组合。
+// 当未设置 AM_PARSE_KEEP_TOKENS 时，解析成功后 tokens 立即释放，ast->tokens 置 NULL、token_count 置 0；
+// 当未设置 AM_PARSE_KEEP_NODE_TOKEN_MAP 时，不建立节点→token 索引（ast->node_token_mapping 保持空表）。
+am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path,
+                      int32_t is_keep_free, uint32_t flags);
 
 
 // 对 AST 执行整体的尾位置分析，将处于尾位置的 application 节点把柄记录到 ast->tailcall_handles。

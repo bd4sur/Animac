@@ -171,7 +171,10 @@ static void test_runtime_load_from_wstring(wchar_t *code, char *path) {
     am_mbstowcs(path_w, path, 256);
     am_mbstowcs(base_dir_w, base_dir, 256);
 
-    am_ast_t *ast = am_parse(vm_alloc, code, path_w, 0);
+    // 批处理 CLI 不需要 token 与节点→token 映射（它们只服务于 REPL/高亮/调试）。
+    // 需要 AST/高亮诊断时可用 AM_KEEP_PARSE_DEBUG=1 保留完整解析元数据。
+    uint32_t parse_flags = getenv("AM_KEEP_PARSE_DEBUG") ? AM_PARSE_DEFAULT : AM_PARSE_COMPACT;
+    am_ast_t *ast = am_parse_ex(vm_alloc, code, path_w, 0, parse_flags);
     assert(ast != NULL);
 
     // for (int32_t i = 0; i < ast->token_count; i++) {

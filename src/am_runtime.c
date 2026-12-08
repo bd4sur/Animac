@@ -1685,8 +1685,8 @@ static int32_t op_list_push(am_runtime_t *rt, am_process_t *proc, am_value_t ope
     am_list_t *new_lst = am_list_push(proc->heap_alloc, lst, value);
     if (!new_lst) return -1;
     if (new_lst != lst) {
-        if (am_heap_set(proc->vm_alloc, proc->heap_alloc, proc->heap, list_hd,
-                        am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
+        if (am_heap_set_no_free(proc->vm_alloc, proc->heap_alloc, proc->heap, list_hd,
+                                am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
             am_list_destroy(proc->heap_alloc, new_lst);
             return -1;
         }

@@ -58,6 +58,7 @@ typedef struct parser_ctx_t {
     size_t special_app_stack_length;
 
     int32_t is_keep_free; // 为 1 时，将未定义变量视为全局自由变量
+    uint32_t flags;       // AM_PARSE_* 解析选项
 
     int error;
     wchar_t error_msg[256];
@@ -349,8 +350,8 @@ static int32_t append_child_to_top(parser_ctx_t *ctx) {
     }
 
     if (new_lst != lst) {
-        if (am_heap_set(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, parent_handle,
-                        am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
+        if (am_heap_set_no_free(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, parent_handle,
+                                am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
             am_list_destroy(ctx->ast->alloc, new_lst);
             parser_set_error(ctx, L"failed to update parent node");
             return -1;
@@ -385,8 +386,8 @@ static int32_t add_parameter_to_top_lambda(parser_ctx_t *ctx, am_value_t param) 
     }
 
     if (new_lst != lst) {
-        if (am_heap_set(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, lambda_handle,
-                        am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
+        if (am_heap_set_no_free(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, lambda_handle,
+                                am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
             am_list_destroy(ctx->ast->alloc, new_lst);
             parser_set_error(ctx, L"failed to update lambda node");
             return -1;
@@ -421,8 +422,8 @@ static int32_t add_body_to_top_lambda(parser_ctx_t *ctx, am_value_t body) {
     }
 
     if (new_lst != lst) {
-        if (am_heap_set(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, lambda_handle,
-                        am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
+        if (am_heap_set_no_free(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, lambda_handle,
+                                am_make_value_of_ptr((am_object_t *)new_lst)) != 0) {
             am_list_destroy(ctx->ast->alloc, new_lst);
             parser_set_error(ctx, L"failed to update lambda node");
             return -1;
@@ -607,7 +608,9 @@ static size_t parse_slist(parser_ctx_t *ctx, size_t index) { PARSER_LOG("SList\n
     }
 
     node_stack_push(ctx, am_make_value_of_handle(list_handle));
-    am_ast_set_node_token_index(ctx->ast, list_handle, index);
+    if (ctx->flags & AM_PARSE_KEEP_NODE_TOKEN_MAP) {
+        am_ast_set_node_token_index(ctx->ast, list_handle, index);
+    }
 
     size_t next_index = parse_slist_seq(ctx, index + 1);
     if (ctx->error) return index;
@@ -677,7 +680,9 @@ static size_t parse_lambda(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Lambda
     }
 
     node_stack_push(ctx, am_make_value_of_handle(lambda_handle));
-    am_ast_set_node_token_index(ctx->ast, lambda_handle, index);
+    if (ctx->flags & AM_PARSE_KEEP_NODE_TOKEN_MAP) {
+        am_ast_set_node_token_index(ctx->ast, lambda_handle, index);
+    }
     lambda_stack_push(ctx, lambda_handle);
 
     size_t result = index; // 出错时默认返回原索引
@@ -910,7 +915,9 @@ static size_t parse_unquote_splicing(parser_ctx_t *ctx, size_t index) {
     }
 
     node_stack_push(ctx, am_make_value_of_handle(list_handle));
-    am_ast_set_node_token_index(ctx->ast, list_handle, index);
+    if (ctx->flags & AM_PARSE_KEEP_NODE_TOKEN_MAP) {
+        am_ast_set_node_token_index(ctx->ast, list_handle, index);
+    }
 
     // 将解析结果 append 进包裹节点（append_child_to_top 会弹出 child 并挂到栈顶节点）
     node_stack_push(ctx, child);
@@ -994,7 +1001,9 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
                 parser_set_error(ctx, L"failed to create string node");
                 return index;
             }
-            am_ast_set_node_token_index(ctx->ast, str_handle, index);
+            if (ctx->flags & AM_PARSE_KEEP_NODE_TOKEN_MAP) {
+                am_ast_set_node_token_index(ctx->ast, str_handle, index);
+            }
             value = am_make_value_of_handle(str_handle);
             break;
         }
@@ -1345,7 +1354,7 @@ static int32_t arn_create_scopes(parser_ctx_t *ctx, arn_lambda_collect_t *lambda
             }
         }
 
-        am_scope_t *scope = am_scope_create(ast->alloc, parent_scope, parent_lambda, lambda_handle, 16);
+        am_scope_t *scope = am_scope_create(ast->alloc, parent_scope, parent_lambda, lambda_handle, 4);
         if (!scope) return -1;
 
         am_handle_t scope_handle = am_heap_alloc_with_value(ast->alloc, ast->alloc, ast->nodes,
@@ -1396,8 +1405,8 @@ static int32_t arn_add_lambda_params_to_scope(parser_ctx_t *ctx, am_handle_t lam
         if (!new_scope) return -1;
 
         if (new_scope != scope) {
-            if (am_heap_set(ast->alloc, ast->alloc, ast->nodes, scope_handle,
-                            am_make_value_of_ptr((am_object_t *)new_scope)) != 0) {
+            if (am_heap_set_no_free(ast->alloc, ast->alloc, ast->nodes, scope_handle,
+                                    am_make_value_of_ptr((am_object_t *)new_scope)) != 0) {
                 return -1;
             }
             scope = new_scope;
@@ -1483,8 +1492,8 @@ static int32_t arn_add_defines_to_scope(parser_ctx_t *ctx, arn_define_collect_t 
         if (!new_scope) return -1;
 
         if (new_scope != scope) {
-            if (am_heap_set(ast->alloc, ast->alloc, ast->nodes, scope_handle,
-                            am_make_value_of_ptr((am_object_t *)new_scope)) != 0) {
+            if (am_heap_set_no_free(ast->alloc, ast->alloc, ast->nodes, scope_handle,
+                                    am_make_value_of_ptr((am_object_t *)new_scope)) != 0) {
                 return -1;
             }
             scope = new_scope;
@@ -2103,6 +2112,11 @@ int32_t am_parser_tail_call_analysis(am_ast_t *ast) {
 // ===============================================================================
 
 am_ast_t *am_parse(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path, int32_t is_keep_free) {
+    return am_parse_ex(alloc, code, absolute_path, is_keep_free, AM_PARSE_DEFAULT);
+}
+
+am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path,
+                      int32_t is_keep_free, uint32_t flags) {
     if (!alloc || !code || !absolute_path) return NULL;
 
     // 词法分析
@@ -2142,6 +2156,17 @@ am_ast_t *am_parse(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path,
         token_capacity = new_capacity;
     }
 
+    // 几何扩容会留下大量未用槽位（10k 函数负载约 28% 冗余）。词法分析完成后
+    // 按实际 token 数收缩一次；即使收缩失败也不影响正确性，保留原数组即可。
+    if (count > 0 && (size_t)count < token_capacity) {
+        am_token_t *shrunk = (am_token_t *)am_realloc(alloc, tokens,
+                                                      (size_t)count * sizeof(am_token_t));
+        if (shrunk) {
+            tokens = shrunk;
+            token_capacity = (size_t)count;
+        }
+    }
+
     // 创建 AST
     am_ast_t *ast = am_ast_create(alloc, code, absolute_path, tokens, (size_t)count);
     if (!ast) {
@@ -2160,6 +2185,7 @@ am_ast_t *am_parse(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path,
     ctx.tokens = tokens;
     ctx.token_count = (size_t)count;
     ctx.is_keep_free = is_keep_free;
+    ctx.flags = flags;
 
     // 初始栈：顶部为 TOP_NODE_HANDLE（已是编码后的 am_value_t）
     node_stack_push(&ctx, am_make_value_of_handle(AM_TOP_NODE_HANDLE));
@@ -2274,5 +2300,14 @@ am_ast_t *am_parse(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_path,
     free(ctx.state_stack);
     free(ctx.lambda_stack);
     free(ctx.special_app_stack);
+
+    // 批处理模式：tokens 与节点→token 映射只服务于 REPL/调试/高亮；
+    // 解析成功后即可丢弃，ast 不再持有它们。
+    if (!(flags & AM_PARSE_KEEP_TOKENS)) {
+        am_free(alloc, tokens);
+        ast->tokens = NULL;
+        ast->token_count = 0;
+    }
+
     return ast;
 }

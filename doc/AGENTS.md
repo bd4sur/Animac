@@ -114,6 +114,31 @@ symbol是以其字面为ID的，相同拼写的symbol，无论在哪个上下文
 - 加载端按字节解码（不做结构体强制转换），并进行宿主字长适配检查（32 位宿主加载越界值会失败）。
 - 堆深度转储存在不动点问题：对象偏移量依赖 heap dump 字节数，而 heap dump 字节数又取决于偏移量的变长编码长度，am_heap_deep_dump 通过单调迭代求解。
 
+## 编译期空间与解析元数据（2026-12 起）
+
+编译期内存优化遵循“执行不需要的信息不进入执行镜像，但也不能因实现疏忽丢语义信息”的原则。本批已落地以下约定，后续修改必须保持：
+
+- **解析选项**：`include/am_parser.h` 新增 `am_parse_ex(alloc, code, path, is_keep_free, flags)`。
+  - `AM_PARSE_DEFAULT`（即原 `am_parse` 行为）：保留 tokens 与 `node_token_mapping`，供 REPL/高亮/调试使用；
+  - `AM_PARSE_COMPACT`：解析成功后立即释放 tokens，`ast->tokens=NULL`、`ast->token_count=0`，并跳过节点→token 索引；
+  - `main.c` 批处理 CLI、`System.exec`、`System.eval` 使用 compact；REPL 使用默认；
+  - 诊断开关：`AM_KEEP_PARSE_DEBUG=1` 让批处理 CLI 强制走默认路径；
+  - token 所有权保持不变：tokens 仍归 AST 所有；compact 模式只是提前释放并把指针置空，`am_ast_destroy` 不会二次释放。
+- **token 数组收缩**：词法分析完成后按实际 token 数 `realloc` 收缩（几何扩容的冗余容量最高可达 28%+）。收缩失败可保留原数组，不影响正确性。
+- **λ scope 初始容量**：parser/macro 创建 scope 时初始容量为 4（原 16）；顶层大 scope 由 `am_scope_add_var` 几何扩容。不要为了省内存把容量设成 0/1 以外的特殊值而不验证 `am_scope_add_var` 的扩容路径。
+- **heap metadata 惰性化**：`am_heap_create` 不再创建 `metadata` map（`set/get_metadata` 仍是 TODO）。若未来启用 per-handle 元数据，必须在首次写入时创建，并保证 `am_heap_dump/load` 对 `metadata==NULL` 的处理不退化。
+- **堆深转储必须两遍扫描**：`am_heap_deep_dump` 先计数、再一次性分配 entries。禁止恢复“每收集一条 entry 就 `am_realloc`”的写法：VM 分配器按“扫描空闲链表选最高地址块”分配，逐条 realloc 会退化为 O(n²)（10k 函数 dump 曾因此耗时 3.5s）。
+- **`am_heap_set` 与 `am_heap_set_no_free` 的所有权规则**（必须遵守）：
+  - `am_heap_set` 会释放旧指针值；适用于“用新对象替换仍由 heap 持有的旧对象”。
+  - 若调用者已经通过 `am_list_resize` / `am_scope_resize` / `am_map_resize` 等操作释放了旧对象，必须使用 `am_heap_set_no_free`，否则会二次释放；VM 池分配器可能用 used 标志吞掉该错误，但换 host 分配器或旧块被复用时直接破坏活对象。
+  - 新增“可变长容器扩容后回写 heap”的代码时，先判断扩容函数是否释放旧对象；释放了就用 `no_free`。
+  - `am_map_destroy` / `am_map_clear` 也会释放指针 value；销毁“值并非 map 所有”的 map（如 scope 指针表、宏环境）前，必须先把 slot value 置 `AM_VALUE_NULL`（参照 `macro_env_frame_destroy`）。
+- **对象类型检查**：`macro_list_from_handle` 这类“从 handle 取对象并强转”的函数，必须先检查 `obj->type`。WString 与 List 的 handle 值不可区分，直接把 WString 当 `am_list_t*` 读 `type` 是越界读，并可能把字符串内容误当子节点无限递归（2026-12 由 compact 布局暴露）。
+- **禁止使用已释放缓冲区的派生指针**：`String.parseNumber` 曾出现 `wcstod` 后先 `am_free(buf)`、再用 `endptr` 判断完整性的 UAF。任何 `endptr`/`strchr` 结果都必须在释放原缓冲区前转成布尔/偏移量。
+- **ASAN 回归**：VM 池分配器只有一个大块，普通测试无法发现 double-free/UAF。涉及堆对象所有权、resize 回写、转储/加载的改动，除 `testall*` 外必须用“malloc-backed 分配器”+ `-fsanitize=address` 跑一遍 `test/*.scm`（解析路径与运行路径都要覆盖），确认无 ASAN 报告。
+- **性能基线（10k 顶层函数，HEAD 2026-12）**：墙钟约 4.25s → 0.15s（dump O(n²) 修复），峰值 RSS 约 64.9MB → 54.3MB（compact 解析、token 收缩、scope 容量、metadata 惰性化）。后续若回退这些数字，优先检查是否有人恢复了逐 entry realloc、或在批处理路径保留了 tokens/node_token_mapping。
+- **剩余未实施项**（按收益排序）：scope 移出 AST 节点堆、结构化 varid 元数据（去掉换名字符串）、token 结构 40B→24B、AST/debug sidecar + `am_code_t` 共享、frame 稀疏化、`wstring` 4B/字符、流式 dump。
+
 ## 编码规范
 
 关于函数返回值的语义约定。为了区分正面含义（肯定、正常、成功、找到）和负面含义（否定、异常、失败、没找到）两种语义，约定如下：
@@ -252,3 +277,19 @@ symbol是以其字面为ID的，相同拼写的symbol，无论在哪个上下文
 
 - #35 内建过程元数检查（编译期）：`include/am_ast.h` / `src/am_ast.c` 新增 `AM_BUILTIN_ARITY_MAP`（37 项，与 `AM_GLOBAL_BUILTIN_VAR`／`AM_BUILTIN_OPCODE_MAP` 同下标并列维护）与 `am_ast_find_builtin_var_index`；`src/am_compiler.c` 新增 `compiler_builtin_arity_for_varid` / `compiler_check_builtin_arity`，在 `compile_application` 编译实参之前拒绝元数不符的内建调用（含 `call/cc` 一元、`dynamic-wind` 三元两条特殊形式路径；`System.eval` 走同一 `am_compile` 因而同样受检）。诊断文案 `[Compiler] 编译错误: 内建过程 <名字> 只接受 N 个参数，实际传入 M 个`。回归：`test/builtin_arity.scm`（ba_，已登记两份 testall 列表）+ `test/errors/11..20`（带 `;; expect-stderr:` 断言）。
 - 遗留：新增内建变量时必须同步 `AM_GLOBAL_BUILTIN_VAR`、`AM_BUILTIN_OPCODE_MAP`、`AM_BUILTIN_ARITY_MAP`、`compiler_statement_builtin_residue` 四处（前者三处同下标，后者按 opcode 分派），漏填元数会退化为“不检查”。
+
+### 已实施修复记录（2026-12-08）
+
+编译期空间优化第一批（目标：降低 10k 顶层函数编译/装载内存与 dump 时间）：
+
+- `src/am_heap.c`：`am_heap_deep_dump` 改为两遍扫描（计数→一次分配→填充），消除逐 entry realloc 的 O(n²)；`am_heap_create` 的 `metadata` 改为惰性（当前置 NULL）；新增 `am_heap_set_no_free` 实现（与 `am_heap_set` 共用 `am_heap_set_impl`，由 free_old 标志区分）。
+- `include/am_heap.h`：声明 `am_heap_set_no_free`。
+- `include/am_parser.h` / `src/am_parser.c`：新增 `am_parse_ex` 与 `AM_PARSE_KEEP_TOKENS` / `AM_PARSE_KEEP_NODE_TOKEN_MAP` / `AM_PARSE_DEFAULT` / `AM_PARSE_COMPACT`；词法结束后按实际 token 数收缩数组；λ scope 初始容量 16→4；list/lambda/scope 扩容回写改用 `am_heap_set_no_free`。
+- `main.c`：批处理 CLI 默认 `AM_PARSE_COMPACT`，保留 `AM_KEEP_PARSE_DEBUG=1` 诊断路径。
+- `src/am_native_System.c`：`System.exec` / `System.eval` 使用 compact 解析。
+- `src/am_ast.c` / `src/am_macro.c`：模块合并/宏展开的 resize 回写改用 `am_heap_set_no_free`；`macro_list_from_handle` 增加 `AM_OBJECT_TYPE_LIST` 检查（修复 WString 被当 List 的越界读与无限递归）。
+- `src/am_native_Table.c` / `src/am_runtime.c`：`Table.set`、`op_list_push` 的扩容回写改用 `am_heap_set_no_free`（修复池分配器掩盖的 double-free）。
+- `src/am_native_String.c`：`String.parseNumber` 在释放 `buf` 前完成 `endptr` 完整性判断（修复 UAF）。
+- 实测（10k 函数）：墙钟 4.25s → 0.15s；峰值 RSS 64.9MB → 54.3MB；模块 dump 3,418,830B → 3,118,627B。
+- 回归：`testall.sh` 汇总行与基线完全一致；`testall_errors.sh` 20/0；`testall_py.sh` 52/0；`testall_amalg.sh` 汇总一致；以 malloc-backed 分配器 + ASAN 跑 `test/*.scm` 的解析与运行路径均为 0 报告。
+- 注意：这批改动修复的 double-free/UAF 是**原有代码**在池分配器下被掩盖的问题；后续新增 resize 回写必须按上述 `am_heap_set_no_free` 规则处理。

@@ -62,12 +62,12 @@ am_heap_t *am_heap_create(am_allocator_t *container_alloc, am_allocator_t *obj_a
 
     heap->capacity = capacity;
     heap->table = am_map_create(container_alloc, capacity);
-    heap->metadata = am_map_create(container_alloc, capacity);
+    // metadata 目前没有任何写入路径（set/get_metadata 为 TODO）。延迟到真正
+    // 需要时再创建，避免每个 heap 都白分配一张与 table 同容量的 map。
+    heap->metadata = NULL;
     heap->handle_counter = g_heap_handle_counter;
 
-    if (!heap->table || !heap->metadata) {
-        if (heap->table) am_map_destroy(container_alloc, heap->table);
-        if (heap->metadata) am_map_destroy(container_alloc, heap->metadata);
+    if (!heap->table) {
         am_free(container_alloc, heap);
         return NULL;
     }
@@ -298,10 +298,11 @@ am_heap_t *am_heap_load(am_allocator_t *container_alloc, am_allocator_t *obj_all
 size_t am_heap_deep_dump(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, uint8_t *buffer, size_t offset) {
     if (!container_alloc || !heap || !heap->table) return SIZE_MAX;
 
-    // 收集需要转储的有效条目，跳过编译期作用域对象
+    // 收集需要转储的有效条目，跳过编译期作用域对象。
+    // 分两遍：先计数，再一次性分配并填充。旧实现每收集一条就 realloc 一次，
+    // 叠加 VM 分配器“扫描空闲链表选最高地址块”的策略会退化为 O(n²)。
     size_t capacity = heap->table->capacity;
     size_t count = 0;
-    am_heap_entry_t *entries = NULL;
     for (size_t i = 0; i < capacity; i++) {
         am_value_t k = heap->table->slots[i].key;
         if (k == AM_MAP_KEY_EMPTY || k == AM_MAP_KEY_TOMBSTONE) continue;
@@ -312,20 +313,37 @@ size_t am_heap_deep_dump(am_allocator_t *container_alloc, am_allocator_t *obj_al
         am_object_t *obj = am_value_to_ptr(v);
         if (obj->type == AM_OBJECT_TYPE_SCOPE) continue;
 
-        am_heap_entry_t *new_entries = (am_heap_entry_t *)am_realloc(container_alloc, entries, (count + 1) * sizeof(am_heap_entry_t));
-        if (!new_entries) {
-            am_free(container_alloc, entries);
-            return SIZE_MAX;
-        }
-        entries = new_entries;
-
-        entries[count].key = k;
-        entries[count].value = v;
-        entries[count].slot = &heap->table->slots[i];
         count++;
     }
 
-    qsort(entries, count, sizeof(am_heap_entry_t), am_heap_entry_compare);
+    am_heap_entry_t *entries = NULL;
+    if (count > 0) {
+        entries = (am_heap_entry_t *)am_malloc(container_alloc,
+                                               count * sizeof(am_heap_entry_t));
+        if (!entries) return SIZE_MAX;
+
+        size_t write = 0;
+        for (size_t i = 0; i < capacity; i++) {
+            am_value_t k = heap->table->slots[i].key;
+            if (k == AM_MAP_KEY_EMPTY || k == AM_MAP_KEY_TOMBSTONE) continue;
+
+            am_value_t v = heap->table->slots[i].value;
+            if (!am_value_is_ptr(v)) continue;
+
+            am_object_t *obj = am_value_to_ptr(v);
+            if (obj->type == AM_OBJECT_TYPE_SCOPE) continue;
+
+            entries[write].key = k;
+            entries[write].value = v;
+            entries[write].slot = &heap->table->slots[i];
+            write++;
+        }
+        count = write;
+    }
+
+    if (count > 1) {
+        qsort(entries, count, sizeof(am_heap_entry_t), am_heap_entry_compare);
+    }
 
     // 构造临时heap，仅包含需要转储的条目，避免修改原始heap
     am_heap_t temp_heap;
@@ -648,7 +666,9 @@ am_value_t am_heap_get(am_allocator_t *container_alloc, am_allocator_t *obj_allo
 }
 
 
-int32_t am_heap_set(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, am_handle_t handle, am_value_t value) {
+static int32_t am_heap_set_impl(am_allocator_t *container_alloc, am_allocator_t *obj_alloc,
+                                 am_heap_t *heap, am_handle_t handle, am_value_t value,
+                                 int free_old) {
     (void)container_alloc;
     if (!heap || !heap->table) return -1;
 
@@ -664,8 +684,16 @@ int32_t am_heap_set(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, 
     heap->table->slots[idx].value = value;
 
     // 旧值若为对象指针，由 obj_alloc 释放（容器 alloc 与对象 alloc 语义不同）。
-    if (am_value_is_ptr(old) && old != value) {
+    if (free_old && am_value_is_ptr(old) && old != value) {
         am_free(obj_alloc, am_value_to_ptr(old));
     }
     return 0;
+}
+
+int32_t am_heap_set(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, am_handle_t handle, am_value_t value) {
+    return am_heap_set_impl(container_alloc, obj_alloc, heap, handle, value, 1);
+}
+
+int32_t am_heap_set_no_free(am_allocator_t *container_alloc, am_allocator_t *obj_alloc, am_heap_t *heap, am_handle_t handle, am_value_t value) {
+    return am_heap_set_impl(container_alloc, obj_alloc, heap, handle, value, 0);
 }

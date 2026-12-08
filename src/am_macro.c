@@ -77,15 +77,20 @@ static am_list_t *macro_list_from_handle(am_ast_t *ast, am_handle_t h) {
     if (!ast || h == AM_HANDLE_NULL) return NULL;
     am_value_t v = am_ast_get_node(ast, h);
     if (!am_value_is_ptr(v)) return NULL;
-    return (am_list_t *)am_value_to_ptr(v);
+    // 该把柄也可能指向 WString（字符串字面量）；绝不能把任意对象强转为
+    // am_list_t 后读取 lst->type，否则是越界读，且会把字符串内容误当子节点
+    // 递归展开（在堆布局变化时表现为无限递归）。
+    am_object_t *obj = am_value_to_ptr(v);
+    if (obj->type != AM_OBJECT_TYPE_LIST) return NULL;
+    return (am_list_t *)obj;
 }
 
 
 static int macro_update_list_handle(am_ast_t *ast, am_handle_t h, am_list_t *old_lst, am_list_t *new_lst) {
     if (!ast || h == AM_HANDLE_NULL || !new_lst) return -1;
     if (new_lst == old_lst) return 0;
-    return am_heap_set(ast->alloc, ast->alloc, ast->nodes, h,
-                       am_make_value_of_ptr((am_object_t *)new_lst));
+    return am_heap_set_no_free(ast->alloc, ast->alloc, ast->nodes, h,
+                               am_make_value_of_ptr((am_object_t *)new_lst));
 }
 
 
@@ -194,7 +199,7 @@ static int macro_register_lambda_scope(am_macro_expand_ctx_t *ctx, am_handle_t l
         }
     }
 
-    am_scope_t *scope = am_scope_create(ctx->ast->alloc, parent_scope_h, parent_lambda, lambda_h, 16);
+    am_scope_t *scope = am_scope_create(ctx->ast->alloc, parent_scope_h, parent_lambda, lambda_h, 4);
     if (!scope) return -1;
 
     am_handle_t scope_h = am_heap_alloc_with_value(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes,
@@ -224,8 +229,8 @@ static int macro_lambda_scope_add_var(am_macro_expand_ctx_t *ctx, am_handle_t la
     am_scope_t *new_scope = am_scope_add_var(ctx->ast->alloc, scope, var, AM_VALUE_UNDEFINED);
     if (!new_scope) return -1;
     if (new_scope != scope) {
-        if (am_heap_set(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, scope_h,
-                        am_make_value_of_ptr((am_object_t *)new_scope)) != 0) {
+        if (am_heap_set_no_free(ctx->ast->alloc, ctx->ast->alloc, ctx->ast->nodes, scope_h,
+                                am_make_value_of_ptr((am_object_t *)new_scope)) != 0) {
             return -1;
         }
     }
