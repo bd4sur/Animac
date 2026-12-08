@@ -7640,3 +7640,130 @@ if (endptr == buf || *endptr != L'\0') { ... }  // endptr 指向已释放缓冲�
 5. frame 稀疏化、`wstring` 4B/字符、流式 dump。
 
 约束：模块磁盘格式本轮未改（`MODULE_VERSION` 不变）；`node_token_mapping` 本来是可缺失区段，compact 模块加载仍走既有可选分支；`AM_KEEP_PARSE_DEBUG` 仅用于诊断，不是语言运行时配置。
+
+# 2026-12-08 抽象泄露治理（P0/P1）
+
+## 一、背景
+
+上一轮编译期空间优化完成后做了一次内存分配审计，发现解释器核心仍有多处直接调用 libc `malloc/calloc/realloc/free`，违反“核心只通过注入的 `am_allocator_t` 分配内存”的依赖倒置约定：
+
+- `am_list_lambda_get_bodies(am_allocator_t *alloc, ...)` 声明了 allocator 参数却 `(void)alloc`，实际返回系统 `malloc` 内存；
+- `am_ast_get_global_nodes` 把该内存暴露给 parser/repl，隐含“调用方必须用 libc `free`”的契约；
+- parser 的 node/state/lambda/special_app 四个工作栈、token 文本、ARN 收集数组全部使用系统 `realloc/free`；
+- `am_macro.c` 的宏对象、clauses、pvars、bodies、env frame、ellipsis 临时数组等约 95 处系统分配；
+- `am_ast.c` 模块合并的 entries/importee/importer bodies 使用系统 `realloc/malloc/free`；
+- 剩余 `am_debug.c`（9 处）与 `am_js2scm.c`（16 处）按计划留给 P2。
+
+本轮目标：先修 P0/P1，使 parser/macro/ast/list 的编译主路径完全走注入分配器，再做功能回归与时间/空间基准确认。
+
+## 二、P0：契约点治理
+
+### 1. `am_list_lambda_get_bodies`
+
+`src/am_list.c` 改为：
+
+```c
+am_value_t *bodies = (am_value_t *)am_malloc(alloc, body_count * sizeof(am_value_t));
+```
+
+所有调用方改用 `am_free(alloc, bodies)`：
+
+- `src/am_ast.c`
+- `src/am_macro.c`
+- `src/am_parser.c`
+- `src/am_repl.c`
+
+`include/am_list.h` 注释同步为“调用者用 `am_free(alloc, ...)` 释放”。
+
+### 2. `am_ast_get_global_nodes`
+
+返回值现在来自注入分配器；parser/repl 统一 `am_free(ast->alloc, ...)`。`include/am_ast.h` 注释同步更新。
+
+### 3. parser 工作栈与临时文本
+
+- 四个工作栈的 `realloc/free` 改为 `am_realloc(ctx->ast->alloc, ...)` / `am_free(alloc, ...)`；
+- `token_text_dup` / `parse_number_token` / quote 符号拼接过临时 `sym_text` 改为 `am_malloc/am_free`；
+- ARN 的 lambda/define/scope/alias 收集数组改为 `ast->alloc`；
+- `am_build_variable_vocabulary` 改用 `am_vocab_insert_n`，直接使用源码区间，避免每个标识符分配临时 NUL 缓冲区；
+- 修复 parser 错误路径对 tokens 的二次释放：`am_ast_destroy` 已拥有 tokens，错误路径不再额外 `am_free(alloc, tokens)`。
+
+### 4. AST 字符串驻留
+
+`src/am_ast.c` 的 `am_token_text_dup`、字符串文本缓冲区、驻留候选数组改为 `ast->alloc`。
+
+## 三、P1：宏展开与模块合并临时数组
+
+### 1. `src/am_macro.c`
+
+约 95 处直接系统分配全部替换为注入分配器：
+
+- `am_macro_t`、`am_macro_clause_t`、`clauses[i].pvars`；
+- `macro_env_frame_t`、`ctx->allocated_macros`；
+- `macro_collect_pvars` / `bodies` / `new_bodies` / `expanded_children` / `expanded_bodies`；
+- ellipsis 临时数组与 `macro_free_macro`。
+
+分配与释放分别使用 `ast->alloc` / `macro->ast->alloc` / `ctx->ast->alloc`，保证同一对象同源释放。零长度数组按 1 个元素分配，避免 `am_malloc(0)` 返回 NULL 改变原有语义。
+
+### 2. `src/am_ast.c` 模块合并
+
+- `merge_node_collect_ctx_t` 增加 `alloc` 字段；
+- entries 改用 `am_realloc(importer->alloc, ...)`；
+- `importee_bodies` / `importer_bodies` / `new_bodies` 分别使用对应 AST 的 allocator 分配和释放。
+
+## 四、治理后的静态审计
+
+核心实现（`include/animac.h` 收录的 23 个 `.c`）直接系统分配剩余：
+
+| 文件 | 调用点 | 归属 |
+|---|---:|---|
+| `src/am_debug.c` | 9 | 调试工具（P2） |
+| `src/am_js2scm.c` | 16 | JS 翻译器工具（P2） |
+| 其他核心文件 | **0** | 已全部走注入分配器 |
+
+`doc/AGENTS.md` 已补充规范：核心编译路径禁止直接 libc 分配；`am_list_lambda_get_bodies` / `am_ast_get_global_nodes` 的返回值必须用 `am_free` 释放；新增代码若绕过 allocator 视为回归。
+
+## 五、功能回归
+
+| 测试 | 结果 |
+|---|---|
+| `testall.sh` | 退出 0；64 条 PASS/FAIL 汇总与基线逐字一致 |
+| `testall_errors.sh` | `COMPILE-ERROR PASS: 20  FAIL: 0` |
+| `testall_py.sh` | `TOTAL PASS: 52  FAIL: 0` |
+| `testall_amalg.sh` | 退出 0；汇总与基线一致 |
+| malloc-backed ASAN 解析 | `test/*.scm` × `{compact, keep}` + `test/errors/*.scm`，0 报告 |
+| malloc-backed ASAN 运行时 | `test/*.scm` + `test/errors/*.scm`，0 报告 |
+| 手工 smoke | `test_macro` 22/0、`syntax_torture` 140/0、`test.scm` 20/0 |
+
+## 六、时间/空间基准
+
+对比基线：本轮开始前提交 `80978ef`。数字为 `/usr/bin/time -f "%e %M"` 5 次中位数。
+
+### 6.1 编译期规模
+
+| 负载 | 基线墙钟 | 当前墙钟 | 基线 RSS | 当前 RSS | 变化 |
+|---|---:|---:|---:|---:|---:|
+| 1k 函数 | 0.01s | 0.01s | 8.4MB | 8.4MB | 持平 |
+| 3k 函数 | 0.03s | 0.03s | 17.97MB | 17.65MB | −1.8% |
+| 5k 函数 | 0.06s | 0.06s | 28.60MB | 28.60MB | 持平 |
+| 10k 函数 | 0.14s | 0.14s | 54.34MB | **55.38MB** | **+1.9%** |
+
+### 6.2 针对性负载
+
+| 负载 | 基线 | 当前 | 变化 |
+|---|---:|---:|---:|
+| macro_2000（2000 个 define-syntax + 使用） | 0.03s / 14.51MB | 0.03s / 14.44MB | −0.5% |
+| merge 8×500（8 模块 × 500 函数） | 0.04s / 21.98MB | 0.04s / 21.73MB | −1.1% |
+| `test_eval.scm`（反复 System.eval） | 0.53s / 99.6MB | 0.53s / 99.6MB | 持平 |
+
+### 6.3 对 10k RSS +1.9% 的解释
+
+- 编译期临时数组（parser 栈、ARN 收集数组、宏展开 bodies、`get_bodies` 结果）从 libc 堆迁入 VM 池；
+- 池内分配/释放与 AST 分配交错，`vm_used` 在各阶段边界与基线完全一致，但空闲页分布更分散，RSS 多保留约 1MB；
+- 这是依赖倒置的显式成本，不是泄漏；ASAN 全用例无报告。
+- 如需回收这部分空间，下一步可引入“编译期 scratch arena”（从注入分配器取块、解析结束整体重置），而不是退回 libc。
+
+## 七、遗留
+
+- P2：`am_debug.c`、`am_js2scm.c` 的直接系统分配，后续移出核心伞形或改造为注入分配器；
+- 可选空间回收：compile scratch arena；
+- 本轮未改模块磁盘格式，`MODULE_VERSION` 不变；未提交 Git。

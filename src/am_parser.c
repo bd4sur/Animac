@@ -117,7 +117,7 @@ static void state_stack_push(parser_ctx_t *ctx, int state) {
     if (!ctx) return;
     if (ctx->state_stack_length >= ctx->state_stack_capacity) {
         size_t new_cap = ctx->state_stack_capacity ? ctx->state_stack_capacity * 2 : 16;
-        int *new_stack = (int *)realloc(ctx->state_stack, new_cap * sizeof(int));
+        int *new_stack = (int *)am_realloc(ctx->ast->alloc, ctx->state_stack, new_cap * sizeof(int));
         if (!new_stack) {
             parser_set_error(ctx, L"state stack out of memory");
             return;
@@ -145,7 +145,7 @@ static void special_app_stack_push(parser_ctx_t *ctx, int state) {
     if (!ctx) return;
     if (ctx->special_app_stack_length >= ctx->special_app_stack_capacity) {
         size_t new_cap = ctx->special_app_stack_capacity ? ctx->special_app_stack_capacity * 2 : 16;
-        int *new_stack = (int *)realloc(ctx->special_app_stack, new_cap * sizeof(int));
+        int *new_stack = (int *)am_realloc(ctx->ast->alloc, ctx->special_app_stack, new_cap * sizeof(int));
         if (!new_stack) {
             parser_set_error(ctx, L"special app stack out of memory");
             return;
@@ -167,7 +167,7 @@ static void lambda_stack_push(parser_ctx_t *ctx, am_handle_t lambda_handle) {
     if (!ctx) return;
     if (ctx->lambda_stack_length >= ctx->lambda_stack_capacity) {
         size_t new_cap = ctx->lambda_stack_capacity ? ctx->lambda_stack_capacity * 2 : 16;
-        am_handle_t *new_stack = (am_handle_t *)realloc(ctx->lambda_stack, new_cap * sizeof(am_handle_t));
+        am_handle_t *new_stack = (am_handle_t *)am_realloc(ctx->ast->alloc, ctx->lambda_stack, new_cap * sizeof(am_handle_t));
         if (!new_stack) {
             parser_set_error(ctx, L"lambda stack out of memory");
             return;
@@ -195,7 +195,7 @@ static void node_stack_push(parser_ctx_t *ctx, am_value_t value) {
     if (!ctx) return;
     if (ctx->node_stack_length >= ctx->node_stack_capacity) {
         size_t new_cap = ctx->node_stack_capacity ? ctx->node_stack_capacity * 2 : 16;
-        am_value_t *new_stack = (am_value_t *)realloc(ctx->node_stack, new_cap * sizeof(am_value_t));
+        am_value_t *new_stack = (am_value_t *)am_realloc(ctx->ast->alloc, ctx->node_stack, new_cap * sizeof(am_value_t));
         if (!new_stack) {
             parser_set_error(ctx, L"node stack out of memory");
             return;
@@ -268,9 +268,9 @@ static int is_term_start_token(am_token_t *tok) {
 }
 
 
-static wchar_t *token_text_dup(am_token_t *tok, wchar_t *code) {
-    if (!tok || !code) return NULL;
-    wchar_t *s = (wchar_t *)malloc((tok->length + 1) * sizeof(wchar_t));
+static wchar_t *token_text_dup(am_allocator_t *alloc, am_token_t *tok, wchar_t *code) {
+    if (!alloc || !tok || !code) return NULL;
+    wchar_t *s = (wchar_t *)am_malloc(alloc, (tok->length + 1) * sizeof(wchar_t));
     if (!s) return NULL;
     wcsncpy(s, code + tok->index, tok->length);
     s[tok->length] = L'\0';
@@ -278,10 +278,10 @@ static wchar_t *token_text_dup(am_token_t *tok, wchar_t *code) {
 }
 
 
-static am_value_t parse_number_token(am_token_t *tok, wchar_t *code) {
-    if (!tok || !code) return AM_VALUE_UNDEFINED;
+static am_value_t parse_number_token(am_allocator_t *alloc, am_token_t *tok, wchar_t *code) {
+    if (!alloc || !tok || !code) return AM_VALUE_UNDEFINED;
 
-    wchar_t *text = token_text_dup(tok, code);
+    wchar_t *text = token_text_dup(alloc, tok, code);
     if (!text) return AM_VALUE_UNDEFINED;
 
     am_value_t result = AM_VALUE_UNDEFINED;
@@ -308,7 +308,7 @@ static am_value_t parse_number_token(am_token_t *tok, wchar_t *code) {
         }
     }
 
-    free(text);
+    am_free(alloc, text);
     return result;
 }
 
@@ -987,7 +987,7 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
 
     switch (tok->type) {
         case AM_TOKEN_TYPE_NUMBER: {
-            value = parse_number_token(tok, ctx->ast->code);
+            value = parse_number_token(ctx->ast->alloc, tok, ctx->ast->code);
             if (value == AM_VALUE_UNDEFINED) {
                 parser_set_error(ctx, L"invalid number token");
                 return index;
@@ -1039,24 +1039,24 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
         case AM_TOKEN_TYPE_KEYWORD: {
             if (state == AM_PARSER_STATE_QUOTE || state == AM_PARSER_STATE_QUASIQUOTE) {
                 // 被 quote 的标识符/关键字变成 symbol，前加单引号
-                wchar_t *text = token_text_dup(tok, ctx->ast->code);
+                wchar_t *text = token_text_dup(ctx->ast->alloc, tok, ctx->ast->code);
                 if (!text) {
                     parser_set_error(ctx, L"out of memory");
                     return index;
                 }
                 size_t len = wcslen(text);
-                wchar_t *sym_text = (wchar_t *)malloc((len + 2) * sizeof(wchar_t));
+                wchar_t *sym_text = (wchar_t *)am_malloc(ctx->ast->alloc, (len + 2) * sizeof(wchar_t));
                 if (!sym_text) {
-                    free(text);
+                    am_free(ctx->ast->alloc, text);
                     parser_set_error(ctx, L"out of memory");
                     return index;
                 }
                 sym_text[0] = L'\'';
                 wcscpy(sym_text + 1, text);
-                free(text);
+                am_free(ctx->ast->alloc, text);
 
                 am_symbol_t sym_id = ensure_symbol(ctx, sym_text);
-                free(sym_text);
+                am_free(ctx->ast->alloc, sym_text);
                 if (sym_id == SIZE_MAX) {
                     parser_set_error(ctx, L"failed to create symbol");
                     return index;
@@ -1065,7 +1065,7 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
             }
             // else if (state == AM_PARSER_STATE_UNQUOTE) {
             //     // 作为变量处理
-            //     wchar_t *text = token_text_dup(tok, ctx->ast->code);
+            //     wchar_t *text = token_text_dup(ctx->ast->alloc, tok, ctx->ast->code);
             //     if (!text) {
             //         parser_set_error(ctx, L"out of memory");
             //         return index;
@@ -1135,13 +1135,13 @@ static size_t parse_identifier(parser_ctx_t *ctx, size_t index) { PARSER_LOG("Id
         }
 
         case AM_TOKEN_TYPE_BOOLEAN: {
-            wchar_t *text = token_text_dup(tok, ctx->ast->code);
+            wchar_t *text = token_text_dup(ctx->ast->alloc, tok, ctx->ast->code);
             if (!text) {
                 parser_set_error(ctx, L"out of memory");
                 return index;
             }
             value = (wcscmp(text, L"#t") == 0) ? AM_VALUE_TRUE : AM_VALUE_FALSE;
-            free(text);
+            am_free(ctx->ast->alloc, text);
             break;
         }
 
@@ -1286,7 +1286,7 @@ typedef struct {
 static void arn_free_lambda_collect(arn_lambda_collect_t *data) {
     if (!data) return;
     if (data->handles) {
-        free(data->handles);
+        am_free(data->ctx->ast->alloc, data->handles);
         data->handles = NULL;
     }
     data->count = 0;
@@ -1297,7 +1297,7 @@ static void arn_free_lambda_collect(arn_lambda_collect_t *data) {
 static void arn_free_define_collect(arn_define_collect_t *data) {
     if (!data) return;
     if (data->entries) {
-        free(data->entries);
+        am_free(data->ctx->ast->alloc, data->entries);
         data->entries = NULL;
     }
     data->count = 0;
@@ -1321,7 +1321,7 @@ static void arn_collect_lambda_cb(am_handle_t handle, am_value_t value, void *us
 
     if (data->count >= data->capacity) {
         size_t new_cap = data->capacity ? data->capacity * 2 : 16;
-        am_handle_t *new_arr = (am_handle_t *)realloc(data->handles, new_cap * sizeof(am_handle_t));
+        am_handle_t *new_arr = (am_handle_t *)am_realloc(ctx->ast->alloc, data->handles, new_cap * sizeof(am_handle_t));
         if (!new_arr) {
             parser_set_error(ctx, L"out of memory collecting lambda handles");
             return;
@@ -1458,8 +1458,8 @@ static void arn_collect_defines_cb(am_handle_t handle, am_value_t value, void *u
 
     if (data->count >= data->capacity) {
         size_t new_cap = data->capacity ? data->capacity * 2 : 16;
-        arn_define_entry_t *new_arr = (arn_define_entry_t *)realloc(data->entries,
-                                                                     new_cap * sizeof(arn_define_entry_t));
+        arn_define_entry_t *new_arr = (arn_define_entry_t *)am_realloc(ctx->ast->alloc, data->entries,
+                                                                           new_cap * sizeof(arn_define_entry_t));
         if (!new_arr) {
             parser_set_error(ctx, L"out of memory collecting defines");
             return;
@@ -1741,7 +1741,7 @@ static void arn_collect_scope_handles_cb(am_handle_t handle, am_value_t value, v
 
     if (data->count >= data->capacity) {
         size_t new_cap = data->capacity ? data->capacity * 2 : 16;
-        am_handle_t *new_arr = (am_handle_t *)realloc(data->scope_handles, new_cap * sizeof(am_handle_t));
+        am_handle_t *new_arr = (am_handle_t *)am_realloc(ctx->ast->alloc, data->scope_handles, new_cap * sizeof(am_handle_t));
         if (!new_arr) {
             parser_set_error(ctx, L"out of memory collecting scope handles");
             return;
@@ -1772,7 +1772,7 @@ static void cleanup_scope_objects(parser_ctx_t *ctx) {
             parser_set_error(ctx, L"failed to reset scopes map");
         }
     }
-    free(data.scope_handles);
+    am_free(ctx->ast->alloc, data.scope_handles);
 }
 
 
@@ -1791,7 +1791,7 @@ static int alias_rename_record_old_alias(alias_rename_iter_data_t *data, am_vari
     if (!data) return 0;
     if (data->old_aliases_length >= data->old_aliases_capacity) {
         size_t new_cap = data->old_aliases_capacity ? data->old_aliases_capacity * 2 : 8;
-        am_varid_t *new_arr = (am_varid_t *)realloc(data->old_aliases, new_cap * sizeof(am_varid_t));
+        am_varid_t *new_arr = (am_varid_t *)am_realloc(data->ctx->ast->alloc, data->old_aliases, new_cap * sizeof(am_varid_t));
         if (!new_arr) return 0;
         data->old_aliases = new_arr;
         data->old_aliases_capacity = new_cap;
@@ -1802,7 +1802,7 @@ static int alias_rename_record_old_alias(alias_rename_iter_data_t *data, am_vari
 
 static void alias_rename_free_old_aliases(alias_rename_iter_data_t *data) {
     if (!data) return;
-    free(data->old_aliases);
+    am_free(data->ctx->ast->alloc, data->old_aliases);
     data->old_aliases = NULL;
     data->old_aliases_capacity = 0;
     data->old_aliases_length = 0;
@@ -1936,7 +1936,7 @@ static void populate_top_lambda_and_var_top(parser_ctx_t *ctx) {
 
     am_value_t lambda_val = am_ast_get_node(ast, ast->top_lambda_handle);
     if (!am_value_is_ptr(lambda_val)) {
-        free(bodies);
+        am_free(ast->alloc, bodies);
         parser_set_error(ctx, L"top lambda node not found");
         return;
     }
@@ -1972,7 +1972,7 @@ static void populate_top_lambda_and_var_top(parser_ctx_t *ctx) {
         }
     }
 
-    free(bodies);
+    am_free(ast->alloc, bodies);
 }
 
 
@@ -2082,7 +2082,7 @@ static int32_t tail_call_analysis_item(am_ast_t *ast, am_value_t item, int is_ta
                 break;
             }
         }
-        free(bodies);
+        am_free(ast->alloc, bodies);
         return result;
     }
     // QUOTE / QUASIQUOTE / UNQUOTE 不进入深层分析（被引用的代码不参与执行）
@@ -2198,12 +2198,12 @@ am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_pa
             parser_set_error(&ctx, L"trailing tokens after parse");
         }
         fprintf(stderr, "[Parser Error] %ls\n", ctx.error_msg);
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
@@ -2211,12 +2211,12 @@ am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_pa
     preprocess_analysis(&ctx);
     if (ctx.error) {
         fprintf(stderr, "[Parser Error] %ls\n", ctx.error_msg);
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
@@ -2224,12 +2224,12 @@ am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_pa
     alias_rename_analysis(&ctx);
     if (ctx.error) {
         fprintf(stderr, "[Parser Error] %ls\n", ctx.error_msg);
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
@@ -2237,23 +2237,23 @@ am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_pa
     alpha_rename_analysis(&ctx);
     if (ctx.error) {
         fprintf(stderr, "[Parser Error] %ls\n", ctx.error_msg);
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
     // syntax-rules 卫生宏展开
     if (am_macro_expand(ast) != 0) {
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
@@ -2261,12 +2261,12 @@ am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_pa
     cleanup_scope_objects(&ctx);
     if (ctx.error) {
         fprintf(stderr, "[Parser Error] %ls\n", ctx.error_msg);
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
@@ -2274,12 +2274,12 @@ am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_pa
     populate_top_lambda_and_var_top(&ctx);
     if (ctx.error) {
         fprintf(stderr, "[Parser Error] %ls\n", ctx.error_msg);
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
@@ -2287,19 +2287,19 @@ am_ast_t *am_parse_ex(am_allocator_t *alloc, wchar_t *code, wchar_t *absolute_pa
     // 经 am_link 的主流程会在模块融合后清空并重新分析
     if (am_parser_tail_call_analysis(ast) != 0) {
         fprintf(stderr, "[Parser Error] tail call analysis failed\n");
-        free(ctx.node_stack);
-        free(ctx.state_stack);
-        free(ctx.lambda_stack);
-        free(ctx.special_app_stack);
+        am_free(alloc, ctx.node_stack);
+        am_free(alloc, ctx.state_stack);
+        am_free(alloc, ctx.lambda_stack);
+        am_free(alloc, ctx.special_app_stack);
+        // ast 拥有 tokens，am_ast_destroy 会释放；不得在此再次 am_free。
         am_ast_destroy(ast);
-        am_free(alloc, tokens);
         return NULL;
     }
 
-    free(ctx.node_stack);
-    free(ctx.state_stack);
-    free(ctx.lambda_stack);
-    free(ctx.special_app_stack);
+    am_free(alloc, ctx.node_stack);
+    am_free(alloc, ctx.state_stack);
+    am_free(alloc, ctx.lambda_stack);
+    am_free(alloc, ctx.special_app_stack);
 
     // 批处理模式：tokens 与节点→token 映射只服务于 REPL/调试/高亮；
     // 解析成功后即可丢弃，ast 不再持有它们。

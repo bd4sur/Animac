@@ -135,6 +135,7 @@ symbol是以其字面为ID的，相同拼写的symbol，无论在哪个上下文
   - `am_map_destroy` / `am_map_clear` 也会释放指针 value；销毁“值并非 map 所有”的 map（如 scope 指针表、宏环境）前，必须先把 slot value 置 `AM_VALUE_NULL`（参照 `macro_env_frame_destroy`）。
 - **对象类型检查**：`macro_list_from_handle` 这类“从 handle 取对象并强转”的函数，必须先检查 `obj->type`。WString 与 List 的 handle 值不可区分，直接把 WString 当 `am_list_t*` 读 `type` 是越界读，并可能把字符串内容误当子节点无限递归（2026-12 由 compact 布局暴露）。
 - **禁止使用已释放缓冲区的派生指针**：`String.parseNumber` 曾出现 `wcstod` 后先 `am_free(buf)`、再用 `endptr` 判断完整性的 UAF。任何 `endptr`/`strchr` 结果都必须在释放原缓冲区前转成布尔/偏移量。
+- **核心不得直接调用 libc 分配器**（2026-12 起）：解析器四个工作栈、parser token 文本、ARN 收集数组、宏展开的 `am_macro_t`/clauses/pvars/bodies、`am_list_lambda_get_bodies` 返回的 bodies、模块合并 entries/bodies，必须使用注入的 `am_allocator_t`（`am_malloc/am_calloc/am_realloc/am_free`）。`am_list_lambda_get_bodies` 与 `am_ast_get_global_nodes` 的返回值现在必须用 `am_free(ast->alloc, ...)` 释放，不再接受 libc `free`。剩余直接系统分配仅允许在 `am_debug.c`（调试工具）与 `am_js2scm.c`（翻译器工具），二者属于后续 P2 治理项；新增核心代码若绕过 allocator 视为回归。
 - **ASAN 回归**：VM 池分配器只有一个大块，普通测试无法发现 double-free/UAF。涉及堆对象所有权、resize 回写、转储/加载的改动，除 `testall*` 外必须用“malloc-backed 分配器”+ `-fsanitize=address` 跑一遍 `test/*.scm`（解析路径与运行路径都要覆盖），确认无 ASAN 报告。
 - **性能基线（10k 顶层函数，HEAD 2026-12）**：墙钟约 4.25s → 0.15s（dump O(n²) 修复），峰值 RSS 约 64.9MB → 54.3MB（compact 解析、token 收缩、scope 容量、metadata 惰性化）。后续若回退这些数字，优先检查是否有人恢复了逐 entry realloc、或在批处理路径保留了 tokens/node_token_mapping。
 - **剩余未实施项**（按收益排序）：scope 移出 AST 节点堆、结构化 varid 元数据（去掉换名字符串）、token 结构 40B→24B、AST/debug sidecar + `am_code_t` 共享、frame 稀疏化、`wstring` 4B/字符、流式 dump。
@@ -293,3 +294,11 @@ symbol是以其字面为ID的，相同拼写的symbol，无论在哪个上下文
 - 实测（10k 函数）：墙钟 4.25s → 0.15s；峰值 RSS 64.9MB → 54.3MB；模块 dump 3,418,830B → 3,118,627B。
 - 回归：`testall.sh` 汇总行与基线完全一致；`testall_errors.sh` 20/0；`testall_py.sh` 52/0；`testall_amalg.sh` 汇总一致；以 malloc-backed 分配器 + ASAN 跑 `test/*.scm` 的解析与运行路径均为 0 报告。
 - 注意：这批改动修复的 double-free/UAF 是**原有代码**在池分配器下被掩盖的问题；后续新增 resize 回写必须按上述 `am_heap_set_no_free` 规则处理。
+
+### 已实施修复记录（2026-12-08，抽象泄露治理 P0/P1）
+
+- P0：`am_list_lambda_get_bodies` 改用 `am_malloc(alloc, ...)`，所有调用方（parser/macro/ast/repl）改用 `am_free`；parser 四个工作栈、`token_text_dup`、`parse_number_token`、ARN lambda/define/scope/alias 收集数组全部改为注入分配器；`am_ast.c` 的 token 文本、字符串驻留临时 text/candidates 改为 `ast->alloc`；同时修正 parser 错误路径对 tokens 的二次释放（`am_ast_destroy` 已拥有 tokens）。
+- P1：`src/am_macro.c` 的 95 处 `malloc/calloc/realloc/free` 全部改为 `ast->alloc` 版本（宏对象、clauses、pvars、bodies、env frame、allocated_macros、ellipsis 临时数组）；`src/am_ast.c` 模块合并的 `merge_node_collect` entries、importee/importer bodies、new_bodies 改为 `importer->alloc` / `importee->alloc`。
+- 审计结果：核心编译路径（parser/macro/ast/list）已无直接 libc 分配；仅剩 `am_debug.c` 9 处、`am_js2scm.c` 16 处（P2）。
+- 回归：testall/errors/py/amalg 与基线汇总一致；malloc-backed ASAN 解析+运行全用例 0 报告。
+- 基准（相对上一提交 80978ef）：10k 函数编译墙钟不变（约 0.14s），峰值 RSS 54.3→55.3MB（+1.9%，编译期临时数组进入 VM 池后的页散布成本）；3k 约 −1.8%，5k 持平；macro_2000 持平，8×500 多模块合并 −1.1%；test_eval 持平。

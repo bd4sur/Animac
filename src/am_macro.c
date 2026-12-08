@@ -243,13 +243,13 @@ static int macro_lambda_scope_add_var(am_macro_expand_ctx_t *ctx, am_handle_t la
 // ===============================================================================
 
 static am_macro_env_frame_t *macro_env_frame_create(am_ast_t *ast) {
-    am_macro_env_frame_t *frame = (am_macro_env_frame_t *)malloc(sizeof(am_macro_env_frame_t));
+    am_macro_env_frame_t *frame = (am_macro_env_frame_t *)am_malloc(ast->alloc, sizeof(am_macro_env_frame_t));
     if (!frame) return NULL;
     frame->bindings = am_map_create(ast->alloc, 16);
     frame->parent = NULL;
     frame->ast = ast;
     if (!frame->bindings) {
-        free(frame);
+        am_free(ast->alloc, frame);
         return NULL;
     }
     return frame;
@@ -269,7 +269,7 @@ static void macro_env_frame_destroy(am_macro_env_frame_t *frame) {
         }
         am_map_destroy(frame->ast->alloc, frame->bindings);
     }
-    free(frame);
+    am_free(frame->ast->alloc, frame);
 }
 
 
@@ -316,7 +316,7 @@ static int macro_pvar_collect_add(macro_pvar_collect_t *collect, am_value_t v) {
     }
     if (collect->count >= collect->capacity) {
         size_t new_cap = collect->capacity ? collect->capacity * 2 : 8;
-        am_value_t *new_arr = (am_value_t *)realloc(collect->pvars, new_cap * sizeof(am_value_t));
+        am_value_t *new_arr = (am_value_t *)am_realloc(collect->ast->alloc, collect->pvars, new_cap * sizeof(am_value_t));
         if (!new_arr) return -1;
         collect->pvars = new_arr;
         collect->capacity = new_cap;
@@ -369,11 +369,11 @@ static void macro_free_macro(am_macro_t *macro) {
     if (!macro) return;
     if (macro->clauses) {
         for (size_t i = 0; i < macro->clause_count; i++) {
-            free(macro->clauses[i].pvars);
+            am_free(macro->ast->alloc, macro->clauses[i].pvars);
         }
-        free(macro->clauses);
+        am_free(macro->ast->alloc, macro->clauses);
     }
-    free(macro);
+    am_free(macro->ast->alloc, macro);
 }
 
 
@@ -457,16 +457,16 @@ static am_macro_t *macro_parse_syntax_rules(am_ast_t *ast, am_varid_t name, am_h
     size_t clause_count = sr_lst->length - 2;
     if (clause_count == 0) return NULL;
 
-    am_macro_t *macro = (am_macro_t *)calloc(1, sizeof(am_macro_t));
+    am_macro_t *macro = (am_macro_t *)am_calloc(ast->alloc, sizeof(am_macro_t));
     if (!macro) return NULL;
     macro->name = name;
     macro->ast = ast;
     macro->literals = literals;
     macro->expansion_counter = 0;
     macro->clause_count = clause_count;
-    macro->clauses = (am_macro_clause_t *)calloc(clause_count, sizeof(am_macro_clause_t));
+    macro->clauses = (am_macro_clause_t *)am_calloc(ast->alloc, clause_count * sizeof(am_macro_clause_t));
     if (!macro->clauses) {
-        free(macro);
+        am_free(ast->alloc, macro);
         return NULL;
     }
 
@@ -488,25 +488,25 @@ static am_macro_t *macro_parse_syntax_rules(am_ast_t *ast, am_varid_t name, am_h
 
         macro_pvar_collect_t collect = { ast, NULL, 0, 0, literals };
         if (macro_collect_pattern_vars_recursive(&collect, clause->pattern) != 0) {
-            free(collect.pvars);
+            am_free(ast->alloc, collect.pvars);
             macro_free_macro(macro);
             return NULL;
         }
         clause->pvar_count = collect.count;
-        clause->pvars = (am_varid_t *)malloc(collect.count * sizeof(am_varid_t));
+        clause->pvars = (am_varid_t *)am_malloc(ast->alloc, (collect.count ? collect.count : 1) * sizeof(am_varid_t));
         if (!clause->pvars) {
-            free(collect.pvars);
+            am_free(ast->alloc, collect.pvars);
             macro_free_macro(macro);
             return NULL;
         }
         for (size_t j = 0; j < collect.count; j++) {
             clause->pvars[j] = am_value_to_varid(collect.pvars[j]);
         }
-        free(collect.pvars);
+        am_free(ast->alloc, collect.pvars);
 
         // 规范化模板中的模式变量：把与模式变量同名的标识符统一成模式变量的 varid。
         if (clause->pvar_count > 0) {
-            wchar_t **pvar_names = (wchar_t **)malloc(clause->pvar_count * sizeof(wchar_t *));
+            wchar_t **pvar_names = (wchar_t **)am_malloc(ast->alloc, clause->pvar_count * sizeof(wchar_t *));
             if (!pvar_names) {
                 macro_free_macro(macro);
                 return NULL;
@@ -520,12 +520,12 @@ static am_macro_t *macro_parse_syntax_rules(am_ast_t *ast, am_varid_t name, am_h
             } else if (am_value_is_handle(clause->template)) {
                 if (macro_canonicalize_template_vars(ast, clause->template, clause->pvars,
                                                      pvar_names, clause->pvar_count) != 0) {
-                    free(pvar_names);
+                    am_free(ast->alloc, pvar_names);
                     macro_free_macro(macro);
                     return NULL;
                 }
             }
-            free(pvar_names);
+            am_free(ast->alloc, pvar_names);
         }
     }
 
@@ -660,11 +660,11 @@ static int macro_match_list(am_macro_expand_ctx_t *ctx, am_macro_t *macro,
     }
     for (size_t j = 0; j < ellip_pvar_count; j++) {
         if (macro_ellipsis_list_get_or_create(ctx, am_value_to_varid(ellip_pvars[j])) == AM_HANDLE_NULL) {
-            free(ellip_pvars);
+            am_free(ctx->ast->alloc, ellip_pvars);
             return -1;
         }
     }
-    free(ellip_pvars);
+    am_free(ctx->ast->alloc, ellip_pvars);
 
     for (size_t i = 0; i < k; i++) {
         am_value_t in = am_list_get(ctx->ast->alloc, in_lst, prefix_len + i);
@@ -823,11 +823,11 @@ static int macro_collect_template_bindings_list(am_macro_t *macro, am_macro_clau
         if (bodies) {
             for (size_t i = 0; i < n_body; i++) {
                 if (macro_collect_template_bindings_recursive(macro, clause, bodies[i], bindings_out) != 0) {
-                    free(bodies);
+                    am_free(macro->ast->alloc, bodies);
                     return -1;
                 }
             }
-            free(bodies);
+            am_free(macro->ast->alloc, bodies);
         }
         return 0;
     }
@@ -942,14 +942,14 @@ static am_value_t macro_deep_copy_list(am_macro_expand_ctx_t *ctx, am_list_t *ls
         if (bodies) {
             for (size_t i = 0; i < n_body; i++) {
                 am_value_t copied = macro_deep_copy_value(ctx, bodies[i], new_h);
-                if (ctx->error) { free(bodies); return AM_VALUE_UNDEFINED; }
+                if (ctx->error) { am_free(ctx->ast->alloc, bodies); return AM_VALUE_UNDEFINED; }
                 if (macro_lambda_add_body(ctx->ast, new_h, copied, NULL) != 0) {
                     macro_set_error(ctx, L"failed to copy lambda body");
-                    free(bodies);
+                    am_free(ctx->ast->alloc, bodies);
                     return AM_VALUE_UNDEFINED;
                 }
             }
-            free(bodies);
+            am_free(ctx->ast->alloc, bodies);
         }
     } else {
         for (size_t i = 0; i < lst->length; i++) {
@@ -997,7 +997,7 @@ static int macro_collect_pvars_in_value(am_macro_t *macro, am_macro_clause_t *cl
         for (size_t i = 0; i < *out_count; i++) {
             if (am_value_equal((*out_pvars)[i], value)) return 0;
         }
-        am_value_t *new_arr = (am_value_t *)realloc(*out_pvars, (*out_count + 1) * sizeof(am_value_t));
+        am_value_t *new_arr = (am_value_t *)am_realloc(macro->ast->alloc, *out_pvars, (*out_count + 1) * sizeof(am_value_t));
         if (!new_arr) return -1;
         *out_pvars = new_arr;
         (*out_pvars)[(*out_count)++] = value;
@@ -1022,7 +1022,7 @@ static size_t macro_ellipsis_length(am_macro_expand_ctx_t *ctx, am_macro_t *macr
         return SIZE_MAX;
     }
     if (*out_pvar_count == 0) {
-        free(*out_pvars);
+        am_free(ctx->ast->alloc, *out_pvars);
         *out_pvars = NULL;
         return SIZE_MAX;
     }
@@ -1032,13 +1032,13 @@ static size_t macro_ellipsis_length(am_macro_expand_ctx_t *ctx, am_macro_t *macr
     for (size_t j = 0; j < *out_pvar_count; j++) {
         am_value_t list_val = am_map_get(NULL, ctx->subst, (*out_pvars)[j]);
         if (!am_value_is_handle(list_val)) {
-            free(*out_pvars);
+            am_free(ctx->ast->alloc, *out_pvars);
             *out_pvars = NULL;
             return SIZE_MAX;
         }
         am_list_t *ellip_list = macro_list_from_handle(ctx->ast, am_value_to_handle(list_val));
         if (!ellip_list) {
-            free(*out_pvars);
+            am_free(ctx->ast->alloc, *out_pvars);
             *out_pvars = NULL;
             return SIZE_MAX;
         }
@@ -1046,7 +1046,7 @@ static size_t macro_ellipsis_length(am_macro_expand_ctx_t *ctx, am_macro_t *macr
             n = ellip_list->length;
             first = 0;
         } else if (ellip_list->length != n) {
-            free(*out_pvars);
+            am_free(ctx->ast->alloc, *out_pvars);
             *out_pvars = NULL;
             return SIZE_MAX;
         }
@@ -1142,7 +1142,7 @@ static am_value_t macro_instantiate_lambda(am_macro_expand_ctx_t *ctx, am_macro_
         for (size_t j = 0; j < n; j++) {
             am_macro_expand_ctx_t iter_ctx = *ctx;
             if (macro_ellipsis_iter_setup(ctx, &iter_ctx, pvars, pvar_count, j) != 0) {
-                free(pvars);
+                am_free(ctx->ast->alloc, pvars);
                 macro_set_error(ctx, L"out of memory in lambda parameter ellipsis");
                 return AM_VALUE_UNDEFINED;
             }
@@ -1152,26 +1152,26 @@ static am_value_t macro_instantiate_lambda(am_macro_expand_ctx_t *ctx, am_macro_
             if (iter_ctx.error) {
                 ctx->error = 1;
                 wcsncpy(ctx->error_msg, iter_ctx.error_msg, 256);
-                free(pvars);
+                am_free(ctx->ast->alloc, pvars);
                 return AM_VALUE_UNDEFINED;
             }
             if (!am_value_is_varid(inst_p)) {
                 macro_set_error(ctx, L"lambda ellipsis parameter must be variable");
-                free(pvars);
+                am_free(ctx->ast->alloc, pvars);
                 return AM_VALUE_UNDEFINED;
             }
             if (macro_lambda_add_param(ctx->ast, new_h, am_value_to_varid(inst_p)) != 0) {
                 macro_set_error(ctx, L"failed to add lambda ellipsis param");
-                free(pvars);
+                am_free(ctx->ast->alloc, pvars);
                 return AM_VALUE_UNDEFINED;
             }
             if (macro_lambda_scope_add_var(ctx, new_h, am_value_to_varid(inst_p)) != 0) {
                 macro_set_error(ctx, L"failed to add lambda ellipsis param to scope");
-                free(pvars);
+                am_free(ctx->ast->alloc, pvars);
                 return AM_VALUE_UNDEFINED;
             }
         }
-        free(pvars);
+        am_free(ctx->ast->alloc, pvars);
     }
 
     // 函数体处理
@@ -1191,12 +1191,12 @@ static am_value_t macro_instantiate_lambda(am_macro_expand_ctx_t *ctx, am_macro_
     for (size_t i = 0; i < body_fixed_end; i++) {
         am_value_t inst = macro_instantiate(ctx, macro, clause, bodies[i], template_bindings, new_h);
         if (ctx->error) {
-            free(bodies);
+            am_free(ctx->ast->alloc, bodies);
             return AM_VALUE_UNDEFINED;
         }
         if (macro_lambda_add_body(ctx->ast, new_h, inst, NULL) != 0) {
             macro_set_error(ctx, L"failed to add instantiated lambda body");
-            free(bodies);
+            am_free(ctx->ast->alloc, bodies);
             return AM_VALUE_UNDEFINED;
         }
     }
@@ -1207,7 +1207,7 @@ static am_value_t macro_instantiate_lambda(am_macro_expand_ctx_t *ctx, am_macro_
         size_t pvar_count = 0;
         size_t n = macro_ellipsis_length(ctx, macro, clause, ellip_template, &pvars, &pvar_count);
         if (n == SIZE_MAX) {
-            free(bodies);
+            am_free(ctx->ast->alloc, bodies);
             macro_set_error(ctx, L"invalid ellipsis in lambda body");
             return AM_VALUE_UNDEFINED;
         }
@@ -1215,8 +1215,8 @@ static am_value_t macro_instantiate_lambda(am_macro_expand_ctx_t *ctx, am_macro_
         for (size_t j = 0; j < n; j++) {
             am_macro_expand_ctx_t iter_ctx = *ctx;
             if (macro_ellipsis_iter_setup(ctx, &iter_ctx, pvars, pvar_count, j) != 0) {
-                free(pvars);
-                free(bodies);
+                am_free(ctx->ast->alloc, pvars);
+                am_free(ctx->ast->alloc, bodies);
                 macro_set_error(ctx, L"out of memory in lambda body ellipsis");
                 return AM_VALUE_UNDEFINED;
             }
@@ -1226,21 +1226,21 @@ static am_value_t macro_instantiate_lambda(am_macro_expand_ctx_t *ctx, am_macro_
             if (iter_ctx.error) {
                 ctx->error = 1;
                 wcsncpy(ctx->error_msg, iter_ctx.error_msg, 256);
-                free(pvars);
-                free(bodies);
+                am_free(ctx->ast->alloc, pvars);
+                am_free(ctx->ast->alloc, bodies);
                 return AM_VALUE_UNDEFINED;
             }
             if (macro_lambda_add_body(ctx->ast, new_h, inst, NULL) != 0) {
                 macro_set_error(ctx, L"failed to add lambda ellipsis body");
-                free(pvars);
-                free(bodies);
+                am_free(ctx->ast->alloc, pvars);
+                am_free(ctx->ast->alloc, bodies);
                 return AM_VALUE_UNDEFINED;
             }
         }
-        free(pvars);
+        am_free(ctx->ast->alloc, pvars);
     }
 
-    free(bodies);
+    am_free(ctx->ast->alloc, bodies);
     return am_make_value_of_handle(new_h);
 }
 
@@ -1279,7 +1279,7 @@ static am_value_t macro_instantiate_list(am_macro_expand_ctx_t *ctx, am_macro_t 
             }
             if (pvar_count == 0) {
                 macro_set_error(ctx, L"ellipsis template contains no pattern variables");
-                free(pvars);
+                am_free(ctx->ast->alloc, pvars);
                 return AM_VALUE_UNDEFINED;
             }
 
@@ -1290,13 +1290,13 @@ static am_value_t macro_instantiate_list(am_macro_expand_ctx_t *ctx, am_macro_t 
                 am_value_t list_val = am_map_get(NULL, ctx->subst, pvars[j]);
                 if (!am_value_is_handle(list_val)) {
                     macro_set_error(ctx, L"ellipsis pattern variable not bound to list");
-                    free(pvars);
+                    am_free(ctx->ast->alloc, pvars);
                     return AM_VALUE_UNDEFINED;
                 }
                 am_list_t *ellip_list = macro_list_from_handle(ctx->ast, am_value_to_handle(list_val));
                 if (!ellip_list) {
                     macro_set_error(ctx, L"ellipsis binding is not a list");
-                    free(pvars);
+                    am_free(ctx->ast->alloc, pvars);
                     return AM_VALUE_UNDEFINED;
                 }
                 if (first) {
@@ -1304,7 +1304,7 @@ static am_value_t macro_instantiate_list(am_macro_expand_ctx_t *ctx, am_macro_t 
                     first = 0;
                 } else if (ellip_list->length != n) {
                     macro_set_error(ctx, L"ellipsis pattern variables have inconsistent lengths");
-                    free(pvars);
+                    am_free(ctx->ast->alloc, pvars);
                     return AM_VALUE_UNDEFINED;
                 }
             }
@@ -1315,7 +1315,7 @@ static am_value_t macro_instantiate_list(am_macro_expand_ctx_t *ctx, am_macro_t 
                 iter_ctx.subst = am_map_copy(ctx->ast->alloc, ctx->subst);
                 if (!iter_ctx.subst) {
                     macro_set_error(ctx, L"out of memory in ellipsis instantiation");
-                    free(pvars);
+                    am_free(ctx->ast->alloc, pvars);
                     return AM_VALUE_UNDEFINED;
                 }
                 int subst_ok = 1;
@@ -1330,7 +1330,7 @@ static am_value_t macro_instantiate_list(am_macro_expand_ctx_t *ctx, am_macro_t 
                 if (!subst_ok) {
                     am_map_destroy(ctx->ast->alloc, iter_ctx.subst);
                     macro_set_error(ctx, L"out of memory in ellipsis instantiation");
-                    free(pvars);
+                    am_free(ctx->ast->alloc, pvars);
                     return AM_VALUE_UNDEFINED;
                 }
                 am_value_t inst = macro_instantiate(&iter_ctx, macro, clause, ellip_template,
@@ -1339,17 +1339,17 @@ static am_value_t macro_instantiate_list(am_macro_expand_ctx_t *ctx, am_macro_t 
                 if (iter_ctx.error) {
                     ctx->error = 1;
                     wcsncpy(ctx->error_msg, iter_ctx.error_msg, 256);
-                    free(pvars);
+                    am_free(ctx->ast->alloc, pvars);
                     return AM_VALUE_UNDEFINED;
                 }
                 if (macro_list_push(ctx->ast, new_h, inst, NULL) != 0) {
                     macro_set_error(ctx, L"failed to push ellipsis instantiation");
-                    free(pvars);
+                    am_free(ctx->ast->alloc, pvars);
                     return AM_VALUE_UNDEFINED;
                 }
             }
 
-            free(pvars);
+            am_free(ctx->ast->alloc, pvars);
             i += 2;
         } else {
             am_value_t inst = macro_instantiate(ctx, macro, clause, child, template_bindings, new_h);
@@ -1439,7 +1439,7 @@ static int macro_is_define_syntax(am_ast_t *ast, am_list_t *lst) {
 static int macro_track_allocated_macro(am_macro_expand_ctx_t *ctx, am_macro_t *macro) {
     if (ctx->allocated_macro_count >= ctx->allocated_macro_capacity) {
         size_t new_cap = ctx->allocated_macro_capacity ? ctx->allocated_macro_capacity * 2 : 16;
-        am_macro_t **new_arr = (am_macro_t **)realloc(ctx->allocated_macros, new_cap * sizeof(am_macro_t *));
+        am_macro_t **new_arr = (am_macro_t **)am_realloc(ctx->ast->alloc, ctx->allocated_macros, new_cap * sizeof(am_macro_t *));
         if (!new_arr) return -1;
         ctx->allocated_macros = new_arr;
         ctx->allocated_macro_capacity = new_cap;
@@ -1499,7 +1499,7 @@ static int macro_expand_body_sequence(am_macro_expand_ctx_t *ctx, am_value_t *bo
     }
 
     // 第二趟：展开非 define-syntax 的 body
-    am_value_t *new_bodies = (am_value_t *)malloc(n_body * sizeof(am_value_t));
+    am_value_t *new_bodies = (am_value_t *)am_malloc(ctx->ast->alloc, (n_body ? n_body : 1) * sizeof(am_value_t));
     if (!new_bodies) {
         macro_env_frame_destroy(new_frame);
         macro_set_error(ctx, L"out of memory expanding body sequence");
@@ -1517,7 +1517,7 @@ static int macro_expand_body_sequence(am_macro_expand_ctx_t *ctx, am_value_t *bo
         }
         am_value_t expanded = macro_expand_value(ctx, body, new_frame, parent);
         if (ctx->error) {
-            free(new_bodies);
+            am_free(ctx->ast->alloc, new_bodies);
             macro_env_frame_destroy(new_frame);
             return -1;
         }
@@ -1539,7 +1539,7 @@ static am_value_t macro_expand_lambda(am_macro_expand_ctx_t *ctx, am_handle_t ol
     size_t new_n_body = 0;
     if (bodies) {
         if (macro_expand_body_sequence(ctx, bodies, n_body, env, old_h, &new_bodies, &new_n_body) != 0) {
-            free(bodies);
+            am_free(ctx->ast->alloc, bodies);
             return AM_VALUE_UNDEFINED;
         }
     }
@@ -1558,22 +1558,22 @@ static am_value_t macro_expand_lambda(am_macro_expand_ctx_t *ctx, am_handle_t ol
     }
 
     if (!bodies_changed) {
-        free(bodies);
-        free(new_bodies);
+        am_free(ctx->ast->alloc, bodies);
+        am_free(ctx->ast->alloc, new_bodies);
         return am_make_value_of_handle(old_h);
     }
 
     am_handle_t new_h = am_ast_make_lambda_node(ctx->ast, parent);
     if (new_h == AM_HANDLE_NULL) {
-        free(bodies);
-        free(new_bodies);
+        am_free(ctx->ast->alloc, bodies);
+        am_free(ctx->ast->alloc, new_bodies);
         macro_set_error(ctx, L"out of memory expanding lambda");
         return AM_VALUE_UNDEFINED;
     }
 
     if (macro_register_lambda_scope(ctx, new_h, parent) != 0) {
-        free(bodies);
-        free(new_bodies);
+        am_free(ctx->ast->alloc, bodies);
+        am_free(ctx->ast->alloc, new_bodies);
         macro_set_error(ctx, L"failed to register expanded lambda scope");
         return AM_VALUE_UNDEFINED;
     }
@@ -1586,14 +1586,14 @@ static am_value_t macro_expand_lambda(am_macro_expand_ctx_t *ctx, am_handle_t ol
     for (size_t i = 0; i < (size_t)n_param; i++) {
         am_value_t p = am_list_get(ctx->ast->alloc, old_lst, 2 + i);
         if (macro_lambda_add_param(ctx->ast, new_h, am_value_to_varid(p)) != 0) {
-            free(bodies);
-            free(new_bodies);
+            am_free(ctx->ast->alloc, bodies);
+            am_free(ctx->ast->alloc, new_bodies);
             macro_set_error(ctx, L"failed to copy lambda param");
             return AM_VALUE_UNDEFINED;
         }
         if (macro_lambda_scope_add_var(ctx, new_h, am_value_to_varid(p)) != 0) {
-            free(bodies);
-            free(new_bodies);
+            am_free(ctx->ast->alloc, bodies);
+            am_free(ctx->ast->alloc, new_bodies);
             macro_set_error(ctx, L"failed to add expanded lambda param to scope");
             return AM_VALUE_UNDEFINED;
         }
@@ -1602,23 +1602,23 @@ static am_value_t macro_expand_lambda(am_macro_expand_ctx_t *ctx, am_handle_t ol
     if (new_bodies) {
         for (size_t i = 0; i < new_n_body; i++) {
             if (macro_lambda_add_body(ctx->ast, new_h, new_bodies[i], NULL) != 0) {
-                free(bodies);
-                free(new_bodies);
+                am_free(ctx->ast->alloc, bodies);
+                am_free(ctx->ast->alloc, new_bodies);
                 macro_set_error(ctx, L"failed to add expanded lambda body");
                 return AM_VALUE_UNDEFINED;
             }
         }
     }
 
-    free(bodies);
-    free(new_bodies);
+    am_free(ctx->ast->alloc, bodies);
+    am_free(ctx->ast->alloc, new_bodies);
     return am_make_value_of_handle(new_h);
 }
 
 
 static am_value_t macro_expand_slist(am_macro_expand_ctx_t *ctx, am_handle_t old_h, am_list_t *old_lst,
                                       am_macro_env_frame_t *env, am_handle_t parent) {
-    am_value_t *expanded_children = (am_value_t *)malloc(old_lst->length * sizeof(am_value_t));
+    am_value_t *expanded_children = (am_value_t *)am_malloc(ctx->ast->alloc, (old_lst->length ? old_lst->length : 1) * sizeof(am_value_t));
     if (!expanded_children) {
         macro_set_error(ctx, L"out of memory expanding slist");
         return AM_VALUE_UNDEFINED;
@@ -1629,7 +1629,7 @@ static am_value_t macro_expand_slist(am_macro_expand_ctx_t *ctx, am_handle_t old
         am_value_t child = am_list_get(ctx->ast->alloc, old_lst, i);
         am_value_t expanded = macro_expand_value(ctx, child, env, old_h);
         if (ctx->error) {
-            free(expanded_children);
+            am_free(ctx->ast->alloc, expanded_children);
             return AM_VALUE_UNDEFINED;
         }
         expanded_children[i] = expanded;
@@ -1639,25 +1639,25 @@ static am_value_t macro_expand_slist(am_macro_expand_ctx_t *ctx, am_handle_t old
     }
 
     if (!any_changed) {
-        free(expanded_children);
+        am_free(ctx->ast->alloc, expanded_children);
         return am_make_value_of_handle(old_h);
     }
 
     am_handle_t new_h = am_ast_make_slist_node(ctx->ast, parent, old_lst->type);
     if (new_h == AM_HANDLE_NULL) {
-        free(expanded_children);
+        am_free(ctx->ast->alloc, expanded_children);
         macro_set_error(ctx, L"out of memory expanding slist");
         return AM_VALUE_UNDEFINED;
     }
 
     for (size_t i = 0; i < old_lst->length; i++) {
         if (macro_list_push(ctx->ast, new_h, expanded_children[i], NULL) != 0) {
-            free(expanded_children);
+            am_free(ctx->ast->alloc, expanded_children);
             macro_set_error(ctx, L"failed to push expanded child");
             return AM_VALUE_UNDEFINED;
         }
     }
-    free(expanded_children);
+    am_free(ctx->ast->alloc, expanded_children);
 
     return am_make_value_of_handle(new_h);
 }
@@ -1804,7 +1804,7 @@ static am_value_t macro_expand_let_syntax(am_macro_expand_ctx_t *ctx, am_handle_
     }
 
     size_t n_body = lst->length - 2;
-    am_value_t *expanded_bodies = (am_value_t *)malloc(n_body * sizeof(am_value_t));
+    am_value_t *expanded_bodies = (am_value_t *)am_malloc(ctx->ast->alloc, (n_body ? n_body : 1) * sizeof(am_value_t));
     if (!expanded_bodies) {
         macro_env_frame_destroy(new_frame);
         macro_set_error(ctx, L"out of memory expanding let-syntax bodies");
@@ -1815,7 +1815,7 @@ static am_value_t macro_expand_let_syntax(am_macro_expand_ctx_t *ctx, am_handle_
         am_value_t body = am_list_get(ctx->ast->alloc, lst, i);
         am_value_t expanded = macro_expand_value(ctx, body, new_frame, parent);
         if (ctx->error) {
-            free(expanded_bodies);
+            am_free(ctx->ast->alloc, expanded_bodies);
             macro_env_frame_destroy(new_frame);
             return AM_VALUE_UNDEFINED;
         }
@@ -1825,30 +1825,30 @@ static am_value_t macro_expand_let_syntax(am_macro_expand_ctx_t *ctx, am_handle_
 
     if (count == 1) {
         am_value_t result = expanded_bodies[0];
-        free(expanded_bodies);
+        am_free(ctx->ast->alloc, expanded_bodies);
         return result;
     }
 
     // 多 body 时包装为 begin
     am_handle_t begin_h = am_ast_make_slist_node(ctx->ast, parent, AM_LIST_TYPE_APPLICATION);
     if (begin_h == AM_HANDLE_NULL) {
-        free(expanded_bodies);
+        am_free(ctx->ast->alloc, expanded_bodies);
         macro_set_error(ctx, L"out of memory creating begin wrapper");
         return AM_VALUE_UNDEFINED;
     }
     if (macro_list_push(ctx->ast, begin_h, AM_VALUE_KW_begin, NULL) != 0) {
-        free(expanded_bodies);
+        am_free(ctx->ast->alloc, expanded_bodies);
         macro_set_error(ctx, L"failed to push begin keyword");
         return AM_VALUE_UNDEFINED;
     }
     for (size_t i = 0; i < count; i++) {
         if (macro_list_push(ctx->ast, begin_h, expanded_bodies[i], NULL) != 0) {
-            free(expanded_bodies);
+            am_free(ctx->ast->alloc, expanded_bodies);
             macro_set_error(ctx, L"failed to push begin body");
             return AM_VALUE_UNDEFINED;
         }
     }
-    free(expanded_bodies);
+    am_free(ctx->ast->alloc, expanded_bodies);
     return am_make_value_of_handle(begin_h);
 }
 
@@ -1973,7 +1973,7 @@ static void macro_rebuild_var_top(am_ast_t *ast) {
         am_ast_add_var_top(ast, am_value_to_varid(second));
     }
 
-    free(bodies);
+    am_free(ast->alloc, bodies);
 }
 
 
@@ -2051,14 +2051,14 @@ int32_t am_macro_expand(am_ast_t *ast) {
     size_t new_n_body = 0;
     int ok = macro_expand_body_sequence(&ctx, bodies, n_body, NULL, top_lambda,
                                          &new_bodies, &new_n_body);
-    free(bodies);
+    am_free(ast->alloc, bodies);
 
     if (ok != 0 || ctx.error) {
-        free(new_bodies);
+        am_free(ast->alloc, new_bodies);
         for (size_t i = 0; i < ctx.allocated_macro_count; i++) {
             macro_free_macro(ctx.allocated_macros[i]);
         }
-        free(ctx.allocated_macros);
+        am_free(ast->alloc, ctx.allocated_macros);
         if (ctx.error) {
             fprintf(stderr, "[Macro Error] %ls\n", ctx.error_msg);
         }
@@ -2069,29 +2069,29 @@ int32_t am_macro_expand(am_ast_t *ast) {
     // 无宏时直接复用原 AST，避免制造冗余节点与重复元数据。
     if (ctx.changed) {
         if (am_ast_set_global_nodes(ast, new_bodies, new_n_body) != 0) {
-            free(new_bodies);
+            am_free(ast->alloc, new_bodies);
             for (size_t i = 0; i < ctx.allocated_macro_count; i++) {
                 macro_free_macro(ctx.allocated_macros[i]);
             }
-            free(ctx.allocated_macros);
+            am_free(ast->alloc, ctx.allocated_macros);
             macro_set_error(&ctx, L"failed to set global nodes");
             fprintf(stderr, "[Macro Error] %ls\n", ctx.error_msg);
             return -1;
         }
-        free(new_bodies);
+        am_free(ast->alloc, new_bodies);
 
         // 刷新元数据（tailcall_handles 由 am_parse / am_link 的尾位置分析统一重建）
         macro_rebuild_lambda_handles(ast);
         macro_rebuild_var_top(ast);
     } else {
-        free(new_bodies);
+        am_free(ast->alloc, new_bodies);
     }
 
     // 释放宏描述符
     for (size_t i = 0; i < ctx.allocated_macro_count; i++) {
         macro_free_macro(ctx.allocated_macros[i]);
     }
-    free(ctx.allocated_macros);
+    am_free(ast->alloc, ctx.allocated_macros);
 
     return 0;
 }

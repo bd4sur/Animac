@@ -123,7 +123,7 @@ size_t am_list_lambda_get_body_number(am_allocator_t *alloc, am_list_t *lst);
 
 
 // 从Lambda表中 获取函数体列表和数量
-// 返回：函数体am_value_t的数组指针（调用者负责free）
+// 返回：函数体am_value_t的数组指针（调用者负责用 am_free(alloc, ...) 释放）
 // 参数：am_value_t body
 am_value_t *am_list_lambda_get_bodies(am_allocator_t *alloc, am_list_t *lst, size_t *n_body);
 

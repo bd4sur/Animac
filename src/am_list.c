@@ -332,8 +332,7 @@ size_t am_list_lambda_get_body_number(am_allocator_t *alloc, am_list_t *lst) {
 
 
 am_value_t *am_list_lambda_get_bodies(am_allocator_t *alloc, am_list_t *lst, size_t *n_body) {
-    (void)alloc;
-    if (!lst || lst->type != AM_LIST_TYPE_LAMBDA) {
+    if (!alloc || !lst || lst->type != AM_LIST_TYPE_LAMBDA) {
         if (n_body) *n_body = 0;
         return NULL;
     }
@@ -345,7 +344,7 @@ am_value_t *am_list_lambda_get_bodies(am_allocator_t *alloc, am_list_t *lst, siz
     if (n_body) *n_body = body_count;
     if (body_count == 0) return NULL;
 
-    am_value_t *bodies = (am_value_t *)malloc(body_count * sizeof(am_value_t));
+    am_value_t *bodies = (am_value_t *)am_malloc(alloc, body_count * sizeof(am_value_t));
     if (!bodies) {
         if (n_body) *n_body = 0;
         return NULL;

@@ -259,7 +259,7 @@ am_handle_t am_ast_get_top_lambda_node_handle(am_ast_t *ast);
 
 
 // 功能描述：获取位于全局作用域的node列表（也就是函数体列表）。（对应TS的AST.GetGlobalNodes）
-// 设计说明：取am_ast_get_top_lambda_node_handle也就是顶层lambda（thunk）的bodies，返回一个am_value_t的数组，由调用者负责解包、解释、释放。
+// 设计说明：取am_ast_get_top_lambda_node_handle也就是顶层lambda（thunk）的bodies，返回一个am_value_t的数组，由调用者负责解包、解释，并用 am_free(ast->alloc, ...) 释放。
 // 实现说明：如有异常情况，返回NULL，以示失败。
 am_value_t *am_ast_get_global_nodes(am_ast_t *ast);
 

@@ -182,15 +182,16 @@ wchar_t *am_absolute_path_to_module_id(am_allocator_t *alloc, const wchar_t *abs
 }
 
 
-// 提取token对应的源码文本，返回新分配的以L'\0'结尾的宽字符串（使用系统malloc）。
-// 调用者负责free。虚拟token（index == SIZE_MAX）返回NULL，但begin虚拟token返回L"begin"。
-static wchar_t *am_token_text_dup(am_token_t *tok, wchar_t *code) {
-    if (!tok) return NULL;
+// 提取token对应的源码文本，返回新分配的以L'\0'结尾的宽字符串。
+// 使用调用者注入的 allocator；调用者负责用 am_free(alloc, ...) 释放。
+// 虚拟token（index == SIZE_MAX）返回NULL，但begin虚拟token返回L"begin"。
+static wchar_t *am_token_text_dup(am_allocator_t *alloc, am_token_t *tok, wchar_t *code) {
+    if (!alloc || !tok) return NULL;
 
     // 虚拟token：仅begin返回对应文本，其他返回NULL
     if (tok->index == SIZE_MAX) {
         if (tok->type == AM_TOKEN_TYPE_KEYWORD && tok->length == 5) {
-            wchar_t *buf = (wchar_t *)malloc(6 * sizeof(wchar_t));
+            wchar_t *buf = (wchar_t *)am_malloc(alloc, 6 * sizeof(wchar_t));
             if (!buf) return NULL;
             wcscpy(buf, L"begin");
             return buf;
@@ -201,7 +202,7 @@ static wchar_t *am_token_text_dup(am_token_t *tok, wchar_t *code) {
     if (!code) return NULL;
 
     size_t len = tok->length;
-    wchar_t *buf = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));
+    wchar_t *buf = (wchar_t *)am_malloc(alloc, (len + 1) * sizeof(wchar_t));
     if (!buf) return NULL;
 
     wcsncpy(buf, &code[tok->index], len);
@@ -377,6 +378,7 @@ typedef struct {
 } merge_node_entry_t;
 
 typedef struct {
+    am_allocator_t     *alloc;
     merge_node_entry_t *entries;
     size_t              length;
     size_t              capacity;
@@ -393,8 +395,8 @@ static void merge_collect_node_cb(am_handle_t handle, am_value_t value, void *us
 
     if (ctx->length >= ctx->capacity) {
         size_t new_cap = ctx->capacity ? ctx->capacity * 2 : 16;
-        merge_node_entry_t *new_entries = (merge_node_entry_t *)realloc(ctx->entries,
-                                                                         new_cap * sizeof(merge_node_entry_t));
+        merge_node_entry_t *new_entries = (merge_node_entry_t *)am_realloc(ctx->alloc, ctx->entries,
+                                                                             new_cap * sizeof(merge_node_entry_t));
         if (!new_entries) return;
         ctx->entries = new_entries;
         ctx->capacity = new_cap;
@@ -537,7 +539,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
     }
 
     // 预先收集 importee->nodes 中所有节点，便于多遍扫描
-    merge_node_collect_ctx_t node_ctx = { NULL, 0, 0 };
+    merge_node_collect_ctx_t node_ctx = { importer->alloc, NULL, 0, 0 };
     if (importee->nodes) {
         am_heap_iter(importee->alloc, importee->alloc, importee->nodes, merge_collect_node_cb, &node_ctx);
     }
@@ -547,21 +549,21 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
     am_map_t *handle_merge_mapping = am_map_create(importer->alloc,
                                                     n_nodes > 0 ? n_nodes : 8);
     if (!handle_merge_mapping) {
-        free(node_ctx.entries);
+        am_free(importer->alloc, node_ctx.entries);
         return -1;
     }
 
     for (size_t i = 0; i < n_nodes; i++) {
         am_handle_t new_handle = am_heap_alloc_handle(importer->alloc, importer->alloc, importer->nodes);
         if (new_handle == AM_HANDLE_NULL) {
-            free(node_ctx.entries);
+            am_free(importer->alloc, node_ctx.entries);
             return -1;
         }
         am_map_t *m = am_map_set(importer->alloc, handle_merge_mapping,
                                   am_make_value_of_handle(node_ctx.entries[i].old_handle),
                                   am_make_value_of_handle(new_handle));
         if (!m) {
-            free(node_ctx.entries);
+            am_free(importer->alloc, node_ctx.entries);
             return -1;
         }
         handle_merge_mapping = m;
@@ -575,7 +577,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
             if (!am_value_is_handle(new_hv)) continue;
             am_list_t *lst = am_list_push(importer->alloc, importer->lambda_handles, new_hv);
             if (!lst) {
-                free(node_ctx.entries);
+                am_free(importer->alloc, node_ctx.entries);
                 return -1;
             }
             importer->lambda_handles = lst;
@@ -590,7 +592,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
             if (!am_value_is_handle(new_hv)) continue;
             am_list_t *lst = am_list_push(importer->alloc, importer->tailcall_handles, new_hv);
             if (!lst) {
-                free(node_ctx.entries);
+                am_free(importer->alloc, node_ctx.entries);
                 return -1;
             }
             importer->tailcall_handles = lst;
@@ -611,7 +613,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
                                           new_varid_val, new_h_val);
                 if (!m) {
                     am_free(importee->alloc, dep_keys);
-                    free(node_ctx.entries);
+                    am_free(importer->alloc, node_ctx.entries);
                     return -1;
                 }
                 importer->dependencies = m;
@@ -634,7 +636,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
                                           new_varid_val, new_h_val);
                 if (!m) {
                     am_free(importee->alloc, nat_keys);
-                    free(node_ctx.entries);
+                    am_free(importer->alloc, node_ctx.entries);
                     return -1;
                 }
                 importer->natives = m;
@@ -647,7 +649,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
     for (size_t i = 0; i < n_nodes; i++) {
         am_value_t val = node_ctx.entries[i].old_value;
         if (!am_value_is_ptr(val)) {
-            free(node_ctx.entries);
+            am_free(importer->alloc, node_ctx.entries);
             return -1;
         }
         am_object_t *obj = am_value_to_ptr(val);
@@ -670,7 +672,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
             }
             if (replaced && new_child != child) {
                 if (am_list_set(importee->alloc, lst, j, new_child) != 0) {
-                    free(node_ctx.entries);
+                    am_free(importer->alloc, node_ctx.entries);
                     return -1;
                 }
             }
@@ -690,7 +692,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
         importee_top_lambda = am_ast_get_top_lambda_node_handle(importee);
     }
     if (importer_top_lambda == AM_HANDLE_NULL || importee_top_lambda == AM_HANDLE_NULL) {
-        free(node_ctx.entries);
+        am_free(importer->alloc, node_ctx.entries);
         return -1;
     }
 
@@ -705,7 +707,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
 
         am_value_t val = node_ctx.entries[i].old_value;
         if (!am_value_is_ptr(val)) {
-            free(node_ctx.entries);
+            am_free(importer->alloc, node_ctx.entries);
             return -1;
         }
         am_object_t *obj = am_value_to_ptr(val);
@@ -714,7 +716,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
             am_list_t *old_lst = (am_list_t *)obj;
             am_list_t *new_lst = am_list_copy(importer->alloc, old_lst);
             if (!new_lst) {
-                free(node_ctx.entries);
+                am_free(importer->alloc, node_ctx.entries);
                 return -1;
             }
             if (new_lst->parent != AM_HANDLE_NULL) {
@@ -728,7 +730,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
         } else if (obj->type == AM_OBJECT_TYPE_WSTRING) {
             am_wstring_t *new_ws = merge_copy_wstring(importer->alloc, (am_wstring_t *)obj);
             if (!new_ws) {
-                free(node_ctx.entries);
+                am_free(importer->alloc, node_ctx.entries);
                 return -1;
             }
             new_val = am_make_value_of_ptr((am_object_t *)new_ws);
@@ -736,12 +738,12 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
             // scope 对象是编译期词法作用域，不参与模块合并
             continue;
         } else {
-            free(node_ctx.entries);
+            am_free(importer->alloc, node_ctx.entries);
             return -1;
         }
 
         if (am_heap_set(importer->alloc, importer->alloc, importer->nodes, new_h, new_val) != 0) {
-            free(node_ctx.entries);
+            am_free(importer->alloc, node_ctx.entries);
             return -1;
         }
     }
@@ -763,7 +765,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
             am_strindex_t *new_si = am_strindex_set_raw(importer->alloc, importer->strindex,
                                                          hash, new_h_val);
             if (!new_si) {
-                free(node_ctx.entries);
+                am_free(importer->alloc, node_ctx.entries);
                 return -1;
             }
             importer->strindex = new_si;
@@ -778,7 +780,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
     am_value_t importee_top_lambda_val = am_heap_get(importee->alloc, importee->alloc, importee->nodes,
                                                        importee_top_lambda);
     if (!am_value_is_ptr(importee_top_lambda_val)) {
-        free(node_ctx.entries);
+        am_free(importer->alloc, node_ctx.entries);
         return -1;
     }
     am_list_t *importee_top_lambda_lst = (am_list_t *)am_value_to_ptr(importee_top_lambda_val);
@@ -791,7 +793,7 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
     // importee_bodies 中的 handle 已在第1步第三遍扫描中被替换为 importer->nodes 中的新 handle，
     // 因此可以直接使用，无需再次查表映射。
     if (n_importee_bodies > 0 && !importee_bodies) {
-        free(node_ctx.entries);
+        am_free(importer->alloc, node_ctx.entries);
         return -1;
     }
 
@@ -814,8 +816,8 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
     am_value_t importer_top_lambda_val = am_heap_get(importer->alloc, importer->alloc, importer->nodes,
                                                        importer_top_lambda);
     if (!am_value_is_ptr(importer_top_lambda_val)) {
-        free(importee_bodies);
-        free(node_ctx.entries);
+        am_free(importee->alloc, importee_bodies);
+        am_free(importer->alloc, node_ctx.entries);
         return -1;
     }
     am_list_t *importer_top_lambda_lst = (am_list_t *)am_value_to_ptr(importer_top_lambda_val);
@@ -827,11 +829,11 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
     size_t total_bodies = n_importee_bodies + n_importer_bodies;
     am_value_t *new_bodies = NULL;
     if (total_bodies > 0) {
-        new_bodies = (am_value_t *)malloc(total_bodies * sizeof(am_value_t));
+        new_bodies = (am_value_t *)am_malloc(importer->alloc, total_bodies * sizeof(am_value_t));
         if (!new_bodies) {
-            free(importer_bodies);
-            free(importee_bodies);
-            free(node_ctx.entries);
+            am_free(importer->alloc, importer_bodies);
+            am_free(importee->alloc, importee_bodies);
+            am_free(importer->alloc, node_ctx.entries);
             return -1;
         }
         if (order == 0) {
@@ -896,10 +898,10 @@ int32_t am_ast_merge(am_ast_t *importer, am_ast_t *importee, int32_t order) {
         }
     }
 
-    free(new_bodies);
-    free(importer_bodies);
-    free(importee_bodies);
-    free(node_ctx.entries);
+    am_free(importer->alloc, new_bodies);
+    am_free(importer->alloc, importer_bodies);
+    am_free(importee->alloc, importee_bodies);
+    am_free(importer->alloc, node_ctx.entries);
 
     am_map_destroy(importer->alloc, symbol_merge_mapping);
     am_map_destroy(importer->alloc, varid_merge_mapping);
@@ -934,10 +936,10 @@ size_t am_build_symbol_vocabulary(am_ast_t *ast) {
             // （虚拟的 begin token 同样如此），正常情况下无需再取文本比较。
             // 这里仅对 t->id 缺失的异常输入做兜底，避免外部构造的 token 破坏解析。
             if (t->id == SIZE_MAX) {
-                wchar_t *text = am_token_text_dup(t, ast->code);
+                wchar_t *text = am_token_text_dup(ast->alloc, t, ast->code);
                 if (!text) return 0;
                 size_t kw_idx = keyword_index(text);
-                free(text);
+                am_free(ast->alloc, text);
                 if (kw_idx != SIZE_MAX) {
                     t->id = kw_idx;
                 }
@@ -951,10 +953,10 @@ size_t am_build_symbol_vocabulary(am_ast_t *ast) {
                                                        &ast->code[t->index], t->length, &idx);
             } else {
                 // 虚拟 token 兜底（当前词法器不会产生虚拟 SYMBOL token）。
-                wchar_t *text = am_token_text_dup(t, ast->code);
+                wchar_t *text = am_token_text_dup(ast->alloc, t, ast->code);
                 if (!text) return 0;
                 ast->symbol_vocab = am_vocab_insert(ast->alloc, ast->symbol_vocab, text, &idx);
-                free(text);
+                am_free(ast->alloc, text);
             }
             if (!ast->symbol_vocab || idx == SIZE_MAX) return 0;
             t->id = idx;
@@ -974,12 +976,11 @@ size_t am_build_variable_vocabulary(am_ast_t *ast) {
         if (t->index == SIZE_MAX) continue; // 跳过虚拟token
 
         if (t->type == AM_TOKEN_TYPE_IDENTIFIER) {
-            wchar_t *text = am_token_text_dup(t, ast->code);
-            if (!text) return 0;
+            // 直接使用源码区间插入，避免为每个标识符分配临时 NUL 缓冲区。
             size_t old_len = ast->var_vocab->length;
             size_t idx;
-            ast->var_vocab = am_vocab_insert(ast->alloc, ast->var_vocab, text, &idx);
-            free(text);
+            ast->var_vocab = am_vocab_insert_n(ast->alloc, ast->var_vocab,
+                                               &ast->code[t->index], t->length, &idx);
             if (!ast->var_vocab || idx == SIZE_MAX) return 0;
             // 新变量加入时，同步在 var_type 中追加默认类型
             if (idx == old_len) {
@@ -1178,7 +1179,7 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
     // 从token指示的位置截取字符串（去掉两侧引号）
     size_t len = str_token->length;
     if (len >= 2) len -= 2;
-    wchar_t *text = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));
+    wchar_t *text = (wchar_t *)am_malloc(ast->alloc, (len + 1) * sizeof(wchar_t));
     if (!text) return AM_HANDLE_NULL;
     wcsncpy(text, &ast->code[str_token->index + 1], len);
     text[len] = L'\0';
@@ -1193,12 +1194,12 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
     size_t n_candidates = am_strindex_get_all_by_hash(ast->alloc, ast->strindex, hash, NULL, 0);
     if (n_candidates > 0) {
         if (n_candidates == SIZE_MAX || n_candidates > SIZE_MAX / sizeof(am_value_t)) {
-            free(text);
+            am_free(ast->alloc, text);
             return AM_HANDLE_NULL;
         }
-        am_value_t *candidates = (am_value_t *)malloc(n_candidates * sizeof(am_value_t));
+        am_value_t *candidates = (am_value_t *)am_malloc(ast->alloc, n_candidates * sizeof(am_value_t));
         if (!candidates) {
-            free(text);
+            am_free(ast->alloc, text);
             return AM_HANDLE_NULL;
         }
         size_t got = am_strindex_get_all_by_hash(ast->alloc, ast->strindex, hash,
@@ -1223,25 +1224,25 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
                 }
             }
             if (match) {
-                free(candidates);
-                free(text);
+                am_free(ast->alloc, candidates);
+                am_free(ast->alloc, text);
                 return cand_h;
             }
         }
-        free(candidates);
+        am_free(ast->alloc, candidates);
     }
 
     // 不存在可复用的字符串，新建对象
     am_handle_t handle = am_heap_alloc_handle(ast->alloc, ast->alloc, ast->nodes);
     if (handle == AM_HANDLE_NULL) {
-        free(text);
+        am_free(ast->alloc, text);
         return AM_HANDLE_NULL;
     }
 
     am_wstring_t *ws = am_wstring_create(ast->alloc, text, len);
     if (!ws) {
         am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
-        free(text);
+        am_free(ast->alloc, text);
         return AM_HANDLE_NULL;
     }
 
@@ -1252,7 +1253,7 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
         // 注：am_wstring_t 的 content 是柔性数组，am_free 即可释放整个对象
         am_free(ast->alloc, ws);
         am_heap_free_handle(ast->alloc, ast->alloc, ast->nodes, handle);
-        free(text);
+        am_free(ast->alloc, text);
         return AM_HANDLE_NULL;
     }
 
@@ -1264,7 +1265,7 @@ am_handle_t am_ast_make_wstring_node(am_ast_t *ast, am_token_t *str_token) {
     }
     // 即使 strindex 登记失败，字符串对象已经创建并绑定到 heap，仍返回 handle。
 
-    free(text);
+    am_free(ast->alloc, text);
     return handle;
 }
 
