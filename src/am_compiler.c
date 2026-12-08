@@ -1609,6 +1609,14 @@ typedef struct {
 } compiler_depth_frame_t;
 
 
+// DFS 深度的硬上限：净压栈的回边（循环携栈增长，或多参 native 调用被保守估计时）
+// 会让抽象深度无界增长，超过该上限即停止跟随该路径。
+// 由于单条指令的净效应最大为 +1，任何超过上限的路径必然先经过“恰好等于上限”的状态，
+// 因此“global_max 达到上限”等价于“本次分析的结果已经饱和”：之后不可能算出更大的值。
+// 见 compiler_depth_search 中的饱和提前返回：它只砍掉不影响返回值的探索。
+#define COMPILER_DEPTH_LIMIT(ctx) ((size_t)(ctx)->icount + 16)
+
+
 // 显式 DFS 栈：按需增长。相比固定 icount*4，避免为小控制流预留几十 MB。
 static int32_t compiler_depth_grow(am_compiler_ctx_t *ctx, compiler_depth_frame_t **stack,
                                    size_t *capacity) {
@@ -1645,11 +1653,16 @@ static int32_t compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, s
         if (iaddr >= ctx->icount) continue;
         if (stamp[iaddr] == gen && depth <= best_depth[iaddr]) continue;
         // 防止循环体净压栈导致无限展开：深度超过指令数时停止跟随该路径
-        if (depth > ctx->icount + 16) continue;
+        if (depth > COMPILER_DEPTH_LIMIT(ctx)) continue;
 
         stamp[iaddr] = gen;
         best_depth[iaddr] = depth;
         if (depth > *global_max) *global_max = depth;
+
+        // 结果已饱和：立刻结束本次搜索。返回的 global_max 与“跑满全程”完全一致，
+        // 但避免继续把工作栈撑到 O(icount × 上限) 帧（曾使 34k 指令的 markdown
+        // 需求 8MB 连续块）。饱和判定必须是 >=（深度每步最多 +1，到达上限即封顶）。
+        if (*global_max >= COMPILER_DEPTH_LIMIT(ctx)) return 0;
 
         uint32_t op = ctx->ilcode[iaddr].opcode;
         int32_t effect = compiler_stack_effect(ctx, iaddr);
@@ -1851,6 +1864,8 @@ size_t am_compiler_opstack_depth_analysis(am_compiler_ctx_t *ctx) {
             memset(stamp, 0, ctx->icount * sizeof(uint32_t));
             gen = 1;
         }
+        // 结果已饱和：其余入口不可能算出更大的值，无需再分析。
+        if (global_max >= COMPILER_DEPTH_LIMIT(ctx)) break;
         if (compiler_depth_search(ctx, entries[i].iaddr, entries[i].init_depth,
                                   best_depth, &global_max,
                                   &stack, &stack_capacity, stamp, gen) != 0) {
