@@ -85,6 +85,7 @@ symbol是以其字面为ID的，相同拼写的symbol，无论在哪个上下文
   - 语句型内建清单集中在 `compiler_statement_builtin_residue`（display/newline/list_push/set_item/read/write/fork），编译器在指令后补偿弹残留并 `push #undefined`（与 `AM_BUILTIN_OPCODE_MAP` 并列维护，勿散落各点）；
   - 编译期“零效应形式”（import/native/define-syntax/let-syntax/letrec-syntax/syntax-rules 与裸符号 break/continue）不产生值，由 `compiler_check_produces_value` 判定，语句边界不为它们发射 pop；
   - 纪律的连锁性质：普通函数调用净效应恒为 -argc+1，`call_dyn` 为 -argc；尾递归在 opstack 上恒界；while 无逐迭代栈累积；静态栈深分析随之精确（`compiler_stack_effect` 按运行时实际效应维护，call 后继深度 = 调用点深度 - argc + 1，call_dyn 后继深度 = 调用点深度 - argc）。
+  - 调用点实参数侧表（2026-12 起）：`am_compiler_ctx_t.call_argc` 与 ilcode 平行（uint8_t，0..254 = 实参数，0xFF = 未知），在 `call`/`tailcall` 发射点登记，`compiler_optimize_ilcode` 原地压缩时同步搬运；栈深分析优先读侧表，未登记时退回“被调方序言 store 数”，再退回保守 0（漏登记只降精度、不会算错）。否则变量/native 目标的调用不减 argc，循环体内每圈虚增 +argc，会把抽象深度顶到 `icount+16` 上限并让 DFS 工作栈膨胀到 O(icount×上限) 帧（下游 markdown 曾因此需要 8MB 连续块）。自检开关：`-DAM_COMPILER_VERIFY_ARGC`（现有回归用例应无输出）。
   - native 函数须遵守 stack_bal.md §11 的栈平衡契约：正常返回路径恰好弹 N 压 1；语句型（如 clear_timeout、LLM.init/matmul、System.eval）压 `#undefined`；每次裸 pop 必查 `UINTPTR_MAX` 哨兵；终止型/异步型/进程替换型为登记例外。
   - `System.eval` 的 `op_evalcleanup` 只清理本次 eval 新增把柄区间 `[first_handle,last_handle]`（`eval_unmark_static_range`），不再 `am_heap_iter` 全堆扫描；复杂度为 `O(本次 eval 新增把柄数)`。禁止改回全堆遍历：在 eval 密集负载下它是 O(n²)（`test_eval.scm` 曾因此从 13.5s 退化到 19.8s，修复后 2.44s）。
 

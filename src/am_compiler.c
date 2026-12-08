@@ -1806,8 +1806,62 @@ static int32_t compiler_depth_search(am_compiler_ctx_t *ctx, am_iaddr_t entry, s
 }
 
 
+// 【自检】call_argc 侧表一致性（仅 -DAM_COMPILER_VERIFY_ARGC 时编译）。
+// 侧表是“发射指令时按 iaddr 打标、优化器压缩时同步搬运”的，一旦漏搬或错位，
+// 栈深分析会用错 argc（精度下降；错得离谱也会让环携栈增长重新出现）。这里在分析入口做一次全量核对：
+//   ① 未登记的 call/tailcall 点：合法（分析会退回保守估计），只统计输出；
+//   ② 目标为 label/iaddr 的直接调用：登记值应等于被调方序言的 store 串长度。
+//      不相等通常意味着调用点实参数 ≠ 形参数（本方言对用户 λ 不做 arity 检查，属合法程序），
+//      所以只告警、不 abort；若在现有回归用例上出现任何输出，则说明侧表/优化器有问题。
+#ifdef AM_COMPILER_VERIFY_ARGC
+static void compiler_verify_call_argc(am_compiler_ctx_t *ctx) {
+    size_t unknown = 0;
+    size_t mismatch = 0;
+    for (am_iaddr_t i = 0; i < ctx->icount; i++) {
+        uint32_t op = ctx->ilcode[i].opcode;
+        if (op != AM_VM_OP_call && op != AM_VM_OP_tailcall &&
+            op != AM_VM_OP_call_slot && op != AM_VM_OP_tailcall_slot) continue;
+
+        uint8_t recorded = ctx->call_argc ? ctx->call_argc[i] : AM_COMPILER_CALL_ARGC_UNKNOWN;
+        if (recorded == AM_COMPILER_CALL_ARGC_UNKNOWN) {
+            unknown++;
+            continue;
+        }
+
+        am_value_t target_op = ctx->ilcode[i].operand;
+        am_iaddr_t target = SIZE_MAX;
+        if (am_value_is_label(target_op)) {
+            target = am_compiler_parse_label_to_iaddr(ctx, target_op);
+        }
+        else if (am_value_is_iaddr(target_op)) {
+            target = am_value_to_iaddr(target_op);
+        }
+        if (target == SIZE_MAX || target >= ctx->icount) continue;
+
+        size_t prologue = 0;
+        for (am_iaddr_t j = target; j < ctx->icount && ctx->ilcode[j].opcode == AM_VM_OP_store; j++) {
+            prologue++;
+        }
+        if (prologue != (size_t)recorded) {
+            mismatch++;
+            fprintf(stderr, "[Compiler] call_argc: iaddr=%zu 登记=%u 序言store=%zu\n",
+                    (size_t)i, (unsigned)recorded, prologue);
+        }
+    }
+    if (unknown || mismatch) {
+        fprintf(stderr, "[Compiler] call_argc 自检：未登记=%zu 与序言不等=%zu（icount=%zu）\n",
+                unknown, mismatch, (size_t)ctx->icount);
+    }
+}
+#endif
+
+
 size_t am_compiler_opstack_depth_analysis(am_compiler_ctx_t *ctx) {
     if (!ctx || !ctx->ilcode || ctx->icount == 0) return SIZE_MAX;
+
+#ifdef AM_COMPILER_VERIFY_ARGC
+    compiler_verify_call_argc(ctx);
+#endif
 
     size_t global_max = 0;
     compiler_depth_entry_t *entries = NULL;
