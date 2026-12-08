@@ -679,10 +679,24 @@ am_ast_t *am_link_ex(am_ast_t *main_ast, wchar_t *base_dir,
         global_ast = ctx->ALLAST[sorted[0]];
         for (size_t i = 1; i < ctx->module_counter; i++) {
             size_t importee_index = sorted[i];
-            if (am_ast_merge(global_ast, ctx->ALLAST[importee_index], 0) != 0) {
+            am_ast_t *importee = ctx->ALLAST[importee_index];
+            if (am_ast_merge(global_ast, importee, 0) != 0) {
                 am_free(ctx->alloc, sorted);
                 linker_ctx_destroy(ctx);
                 return NULL;
+            }
+            // 【峰值】am_ast_merge 是深拷贝：importee 的节点/词表/文本/strindex 都已复制进
+            // global_ast（handle 全部重映射），此后不需要该模块的 AST。立即销毁它，
+            // 把“Σ 全部模块 AST”的峰值降为“global_ast + 单个模块 AST”。
+            // 护栏：不销毁 main_ast（宿主所有）、不销毁 global_ast 自身；
+            //      置空 ctx 中的槽位，避免 linker_ctx_destroy 二次释放。
+            if (importee && importee != global_ast && importee != ctx->main_ast) {
+                am_ast_destroy(importee);
+                ctx->ALLAST[importee_index] = NULL;
+                if (ctx->codes[importee_index]) {
+                    am_free(ctx->alloc, ctx->codes[importee_index]);
+                    ctx->codes[importee_index] = NULL;
+                }
             }
         }
         am_free(ctx->alloc, sorted);
